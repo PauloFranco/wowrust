@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::SinkExt;
@@ -200,6 +202,9 @@ pub enum Message {
     CheckUpdatesClicked,
     UpdateAllClicked,
     UpdateAddon(InstalledAddon),
+    StartManualUpdate(InstalledAddon),
+    StartManualRemoteInstall(String, String),
+    CancelManualTransfer(String),
     ToggleIgnoreAddon(InstalledAddon),
     ChangeAddonChannel(i64, ReleaseChannel),
     ToggleAutoUpdate(i64, bool),
@@ -312,6 +317,7 @@ pub struct App {
     image_handles: HashMap<String, image::Handle>,
     loading_images: HashSet<String>,
     addon_transfers: HashMap<String, AddonTransferStage>,
+    manual_watch_cancels: HashMap<String, Arc<AtomicBool>>,
     startup_check_pending: bool,
     last_badge_count: Option<usize>,
     app_update_state: AppUpdateState,
@@ -397,6 +403,7 @@ impl App {
             image_handles: HashMap::new(),
             loading_images: HashSet::new(),
             addon_transfers: HashMap::new(),
+            manual_watch_cancels: HashMap::new(),
             startup_check_pending: true,
             last_badge_count: None,
             app_update_state: initial_update_state,
@@ -608,6 +615,56 @@ impl App {
         )
     }
 
+    fn spawn_manual_addon_transfer(
+        &mut self,
+        installation_id: i64,
+        existing_addon_id: Option<i64>,
+        provider: String,
+        external_id: String,
+        channel: ReleaseChannel,
+    ) -> Task<Message> {
+        let key = transfer_key(&provider, &external_id);
+        if self.addon_transfers.contains_key(&key) {
+            return Task::none();
+        }
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.manual_watch_cancels
+            .insert(key.clone(), Arc::clone(&cancel_flag));
+        self.addon_transfers
+            .insert(key.clone(), AddonTransferStage::Preparing);
+        self.last_status_note =
+            "Opened CurseForge download in browser — waiting for .zip in Downloads...".to_string();
+        let paths = self.paths.clone();
+        Task::run(
+            stream::channel(
+                32,
+                move |mut output: iced::futures::channel::mpsc::Sender<AddonTransferEvent>| async move {
+                    let key_for_progress = key.clone();
+                    let result = ops::manual_download_and_install_with_progress(
+                        paths,
+                        installation_id,
+                        existing_addon_id,
+                        provider,
+                        external_id,
+                        channel,
+                        cancel_flag,
+                        |stage| {
+                            let _ = output.try_send(AddonTransferEvent::Progress {
+                                key: key_for_progress.clone(),
+                                stage,
+                            });
+                        },
+                    )
+                    .await;
+                    let _ = output
+                        .send(AddonTransferEvent::Finished { key, result })
+                        .await;
+                },
+            ),
+            Message::AddonTransferEvent,
+        )
+    }
+
     fn apply_snapshot(&mut self, snap: AppSnapshot) -> Task<Message> {
         self.installations = snap.installations;
         self.active_installation_id = snap.active_installation_id;
@@ -735,8 +792,13 @@ impl App {
                 }
                 AddonTransferEvent::Finished { key, result } => {
                     self.addon_transfers.remove(&key);
+                    self.manual_watch_cancels.remove(&key);
                     match result {
                         Ok(snap) => self.apply_snapshot(snap),
+                        Err(err) if err == "MANUAL_WATCH_CANCELLED" => {
+                            self.last_status_note = "Manual download watch cancelled.".to_string();
+                            Task::none()
+                        }
                         Err(err) => {
                             self.banner = Some((err, true));
                             Task::none()
@@ -894,6 +956,33 @@ impl App {
                 let inst_id = addon.installation_id;
                 let ch = ReleaseChannel::from_str_lossy(&addon.release_channel);
                 self.spawn_single_addon_transfer(inst_id, Some(addon.id), addon.provider, ext_id, ch)
+            }
+            Message::StartManualUpdate(addon) => {
+                let Some(ext_id) = addon.external_id.clone() else {
+                    return Task::none();
+                };
+                let inst_id = addon.installation_id;
+                let ch = ReleaseChannel::from_str_lossy(&addon.release_channel);
+                self.spawn_manual_addon_transfer(inst_id, Some(addon.id), addon.provider, ext_id, ch)
+            }
+            Message::StartManualRemoteInstall(provider, external_id) => {
+                let Some(inst_id) = self.active_installation_id else {
+                    self.banner = Some((
+                        "Select or detect a WoW installation first.".to_string(),
+                        true,
+                    ));
+                    return Task::none();
+                };
+                let ch = ReleaseChannel::from_str_lossy(&self.settings.default_release_channel);
+                self.spawn_manual_addon_transfer(inst_id, None, provider, external_id, ch)
+            }
+            Message::CancelManualTransfer(key) => {
+                if let Some(flag) = self.manual_watch_cancels.remove(&key) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                self.addon_transfers.remove(&key);
+                self.last_status_note = "Manual download watch cancelled.".to_string();
+                Task::none()
             }
             Message::ToggleIgnoreAddon(addon) => {
                 let new_ignored = !addon.is_ignored;
@@ -2365,22 +2454,40 @@ impl App {
                 .wrapping(text::Wrapping::None),
         );
 
+        let transfer_key_opt = addon
+            .external_id
+            .as_deref()
+            .map(|id| transfer_key(&addon.provider, id));
         let mut action_btns = row![].spacing(6).align_y(Vertical::Center);
         if let Some(stage) = transfer_stage {
-            action_btns = action_btns.push(render_transfer_progress(stage, 160.0, palette));
-        } else if addon.status == "update_available"
-            && addon.allow_distribution
-            && !addon.is_ignored
-        {
-            action_btns = action_btns.push(ornate_action_button(
-                "Update",
-                Icon::Download,
-                is_busy,
-                (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
-                [6, 12],
-                12,
+            action_btns = action_btns.push(render_transfer_progress_with_cancel(
+                stage,
+                transfer_key_opt.as_deref(),
+                155.0,
                 palette,
             ));
+        } else if addon.status == "update_available" && !addon.is_ignored {
+            if addon.allow_distribution {
+                action_btns = action_btns.push(ornate_action_button(
+                    "Update",
+                    Icon::Download,
+                    is_busy,
+                    (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
+                    [6, 12],
+                    12,
+                    palette,
+                ));
+            } else {
+                action_btns = action_btns.push(ornate_action_button(
+                    "Download",
+                    Icon::Download,
+                    is_busy,
+                    (!is_busy).then(|| Message::StartManualUpdate(addon.clone())),
+                    [6, 12],
+                    12,
+                    palette,
+                ));
+            }
         }
 
         action_btns = action_btns.push(ignore_action_button(addon, [5, 8], 11, palette));
@@ -2485,22 +2592,40 @@ impl App {
         .padding([4, 8])
         .style(theme::dark_pick_list(palette));
 
+        let transfer_key_opt = addon
+            .external_id
+            .as_deref()
+            .map(|id| transfer_key(&addon.provider, id));
         let mut btns = row![].spacing(6).align_y(Vertical::Center);
         if let Some(stage) = transfer_stage {
-            btns = btns.push(render_transfer_progress(stage, 165.0, palette));
-        } else if addon.status == "update_available"
-            && addon.allow_distribution
-            && !addon.is_ignored
-        {
-            btns = btns.push(ornate_action_button(
-                "Update",
-                Icon::Download,
-                is_busy,
-                (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
-                [6, 11],
-                12,
+            btns = btns.push(render_transfer_progress_with_cancel(
+                stage,
+                transfer_key_opt.as_deref(),
+                165.0,
                 palette,
             ));
+        } else if addon.status == "update_available" && !addon.is_ignored {
+            if addon.allow_distribution {
+                btns = btns.push(ornate_action_button(
+                    "Update",
+                    Icon::Download,
+                    is_busy,
+                    (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
+                    [6, 11],
+                    12,
+                    palette,
+                ));
+            } else {
+                btns = btns.push(ornate_action_button(
+                    "Download",
+                    Icon::Download,
+                    is_busy,
+                    (!is_busy).then(|| Message::StartManualUpdate(addon.clone())),
+                    [6, 11],
+                    12,
+                    palette,
+                ));
+            }
         }
 
         btns = btns.push(ignore_action_button(addon, [5, 8], 12, palette));
@@ -2704,20 +2829,38 @@ impl App {
             );
         }
 
-        let transfer_stage = detail
+        let transfer_key_opt = detail
             .external_id
             .as_deref()
-            .and_then(|id| self.addon_transfers.get(&transfer_key(&detail.provider, id)));
+            .map(|id| transfer_key(&detail.provider, id));
+        let transfer_stage = transfer_key_opt
+            .as_deref()
+            .and_then(|k| self.addon_transfers.get(k));
 
         if let Some(ref installed) = detail.installed_addon {
             if let Some(stage) = transfer_stage {
-                footer_right = footer_right.push(render_transfer_progress(stage, 220.0, palette));
+                footer_right = footer_right.push(render_transfer_progress_with_cancel(
+                    stage,
+                    transfer_key_opt.as_deref(),
+                    220.0,
+                    palette,
+                ));
             } else if installed.status == "update_available" && installed.allow_distribution {
                 footer_right = footer_right.push(ornate_action_button(
                     "Update Now",
                     Icon::Download,
                     is_busy,
                     (!is_busy).then(|| Message::UpdateAddon(installed.clone())),
+                    [8, 14],
+                    12,
+                    palette,
+                ));
+            } else if installed.status == "update_available" {
+                footer_right = footer_right.push(ornate_action_button(
+                    "Download Update",
+                    Icon::Download,
+                    is_busy,
+                    (!is_busy).then(|| Message::StartManualUpdate(installed.clone())),
                     [8, 14],
                     12,
                     palette,
@@ -2741,7 +2884,12 @@ impl App {
                 a.provider == detail.provider && a.external_id.as_deref() == Some(ext_id.as_str())
             });
             if let Some(stage) = transfer_stage {
-                footer_right = footer_right.push(render_transfer_progress(stage, 220.0, palette));
+                footer_right = footer_right.push(render_transfer_progress_with_cancel(
+                    stage,
+                    transfer_key_opt.as_deref(),
+                    220.0,
+                    palette,
+                ));
             } else if already {
                 footer_right = footer_right.push(
                     container(text("Installed").size(12))
@@ -2757,6 +2905,20 @@ impl App {
                     is_busy || self.active_installation_id.is_none(),
                     (!is_busy && self.active_installation_id.is_some()).then(|| {
                         Message::InstallFromDetail(prov_clone.clone(), ext_clone.clone())
+                    }),
+                    [8, 16],
+                    12,
+                    palette,
+                ));
+            } else {
+                let prov_clone = detail.provider.clone();
+                let ext_clone = ext_id.clone();
+                footer_right = footer_right.push(ornate_action_button(
+                    "Download",
+                    Icon::Download,
+                    is_busy || self.active_installation_id.is_none(),
+                    (!is_busy && self.active_installation_id.is_some()).then(|| {
+                        Message::StartManualRemoteInstall(prov_clone.clone(), ext_clone.clone())
                     }),
                     [8, 16],
                     12,
@@ -3216,19 +3378,32 @@ impl App {
                 let install_btn: Element<'_, Message> = if let Some(stage) =
                     self.addon_transfers.get(&row_key)
                 {
-                    render_transfer_progress(stage, 165.0, palette)
+                    render_transfer_progress_with_cancel(stage, Some(&row_key), 165.0, palette)
                 } else if is_installed {
                     container(text("Installed").size(12))
                         .padding([6, 12])
                         .style(theme::badge_style(theme::ACCENT_EMERALD))
                         .into()
                 } else if !remote.allow_distribution {
-                    let url = remote.website_url.clone().unwrap_or_default();
-                    button(text("Manual Only").size(12))
-                        .padding([6, 12])
-                        .style(theme::secondary_button(palette))
-                        .on_press_maybe((!url.is_empty()).then_some(Message::OpenExternalUrl(url)))
-                        .into()
+                    button(
+                        row![
+                            icons::icon(Icon::Download, 12.0, palette.text_primary),
+                            text("Download").size(12),
+                        ]
+                        .spacing(5)
+                        .align_y(Vertical::Center),
+                    )
+                    .padding([6, 12])
+                    .style(theme::secondary_button(palette))
+                    .on_press_maybe(
+                        (!is_busy && active.is_some()).then(|| {
+                            Message::StartManualRemoteInstall(
+                                remote.provider.clone(),
+                                remote.external_id.clone(),
+                            )
+                        }),
+                    )
+                    .into()
                 } else {
                     button(text("Install").size(12))
                         .padding([6, 14])
@@ -3901,13 +4076,13 @@ fn render_status_badge<'a>(
 
     if !addon.allow_distribution
         && addon.status == "update_available"
-        && addon.website_url.is_some()
+        && transfer_stage.is_none()
+        && addon.external_id.is_some()
     {
-        let url = addon.website_url.clone().unwrap_or_default();
         button(inner)
             .padding([3, 9])
             .style(theme::secondary_button(palette))
-            .on_press(Message::OpenExternalUrl(url))
+            .on_press(Message::StartManualUpdate(addon.clone()))
             .into()
     } else {
         container(inner)
@@ -3926,6 +4101,9 @@ fn addon_status_appearance(
         match stage {
             AddonTransferStage::Queued => ("Queued", palette.trim, Icon::Download, true),
             AddonTransferStage::Preparing => ("Preparing", palette.trim, Icon::Download, true),
+            AddonTransferStage::WaitingForDownload { .. } => {
+                ("Waiting File", palette.trim, Icon::Download, true)
+            }
             AddonTransferStage::Downloading { .. } => {
                 ("Downloading", palette.trim, Icon::Download, true)
             }
@@ -4051,7 +4229,10 @@ fn render_transfer_progress<'a>(
 ) -> Element<'a, Message> {
     container(
         column![
-            text(stage.label()).size(11).color(palette.trim),
+            text(stage.label())
+                .size(11)
+                .color(palette.trim)
+                .wrapping(text::Wrapping::None),
             progress_bar(0.0..=1.0, stage.fraction())
                 .length(Length::Fill)
                 .girth(8)
@@ -4063,6 +4244,30 @@ fn render_transfer_progress<'a>(
     .width(width)
     .padding([2, 4])
     .into()
+}
+
+fn render_transfer_progress_with_cancel<'a>(
+    stage: &AddonTransferStage,
+    key: Option<&str>,
+    width: f32,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    if matches!(stage, AddonTransferStage::WaitingForDownload { .. })
+        && let Some(k) = key
+    {
+        let cancel_key = k.to_string();
+        return row![
+            render_transfer_progress(stage, (width - 54.0).max(95.0), palette),
+            button(text("Cancel").size(10))
+                .padding([4, 7])
+                .style(theme::secondary_button(palette))
+                .on_press(Message::CancelManualTransfer(cancel_key)),
+        ]
+        .spacing(4)
+        .align_y(Vertical::Center)
+        .into();
+    }
+    render_transfer_progress(stage, width, palette)
 }
 
 fn restore_window_task() -> Task<Message> {

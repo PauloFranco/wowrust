@@ -52,7 +52,7 @@ impl CurseForgeClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.6.0")
+            .user_agent("WowRust/0.6.1")
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing HTTP client", err))?;
         Ok(Self {
