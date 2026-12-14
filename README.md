@@ -1,0 +1,105 @@
+# WowRust
+
+A lightweight, native Windows desktop World of Warcraft addon manager built in pure Rust with GPU-accelerated [Iced](https://iced.rs/) UI. Designed for sub-second startup, crisp 60fps scrolling, multi-provider fingerprint matching, and zero unnecessary background bloat.
+
+---
+
+## Highlights
+
+- **Native Rust + Iced 0.14 GPU UI** (`wgpu` with automatic `tiny-skia` software fallback)
+- **Dynamic Per-Expansion Liquid Glass Themes** — automatically adapts colors, ornate frames, and bundled full-bleed backdrop art to the active client (`Midnight`, `WoW: Forever`, `Classic` / `Classic Era`)
+- **Live Blizzard Client Icon Extraction** — reads native icons directly from `Wow.exe` / `WowT.exe` / `WowClassic.exe` with bundled offline PNG fallbacks
+- **Windows Tray & Taskbar Integration** — optional minimize/close-to-tray behavior plus live update-count badges on both the system tray icon and Windows taskbar button (`ITaskbarList3`)
+
+---
+
+## Features
+
+- **Automatic Update Checks on Launch** with updatable addons automatically prioritized at the top of your list
+- **Cards & Rows Layouts** — switch between a 2-column Liquid Glass card grid and a compact row list with instant search & status filters (`All`, `Updates`, `Up to Date`, `Unmatched`, `Ignored`)
+- **Inline Download Progress** directly on each addon card, row, or search result (`Queued` → `Downloading` → `Installing`)
+- **Addon Details View** with full Description, Changelog, and CurseForge/Wago Screenshot Previews
+- **Per-Addon Controls** — switch release channels (`Release`, `Beta`, `Alpha`), ignore/unignore addons, or uninstall cleanly
+- **Safe Extraction** — Zip-Slip path validation and clean in-place folder replacement (without cluttering disk with redundant addon backups, preserving your WoW `WTF` settings)
+- **Client Detection & Safe Sandbox** — auto-detects Retail, Classic, Classic Era, PTR, Beta, and WoW Forever via `.build.info`, or spin up an isolated local sandbox in `%LOCALAPPDATA%\WowRust` for risk-free testing
+
+---
+
+## Supported Providers
+
+| Provider | Key Required? | Matching & Capabilities |
+| :--- | :--- | :--- |
+| **CurseForge** | API Key required | MurmurHash2 fingerprint matching, search, screenshots, changelogs, release channels, manual-download detection |
+| **Wago Addons** | Access Key required | Multi-provider fingerprint matching, search, popular addons, gallery previews |
+| **WoWInterface** | None | `## X-WoWI-ID` TOC matching, browse/search, file details, direct downloads |
+| **GitHub Releases** | Optional (higher rate limit) | Repo URL install (`https://github.com/owner/repo`), smart asset selection, release updates |
+
+API keys and tokens are stored locally on your machine in `%LOCALAPPDATA%\WowRust\wowrust.db`, or loaded from environment variables (`CURSEFORGE_API_KEY`, `WAGO_API_KEY`, `GITHUB_TOKEN`). Never commit secrets or API keys to version control.
+
+---
+
+## Installation (Windows)
+
+1. Download the latest `WowRust-Setup-<version>.exe` from [GitHub Releases](../../releases).
+2. Run the installer (defaults to `C:\Program Files (x86)\WowRust`, customizable during setup).
+3. Open **Settings** in WowRust to add your CurseForge API key and/or Wago Access Key if desired, then click **Scan Now** or **Check for Updates**.
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- Windows 10/11 (x64)
+- [Rust](https://rustup.rs/) `1.99+` (MSVC or LLVM-MinGW UCRT toolchain)
+- *(Optional)* [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for building the Windows installer
+
+### Commands
+
+Run the unit test suite:
+
+```powershell
+cargo test
+```
+
+Build the optimized release binary (`target\release\WowRust.exe`):
+
+```powershell
+cargo build --release
+```
+
+Compile the Windows installer (`packaging\dist\WowRust-Setup-<version>.exe`):
+
+```powershell
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" .\packaging\wowrust.iss
+```
+
+---
+
+## Creating a Release
+
+The [Release workflow](.github/workflows/release.yml) automatically builds `WowRust.exe`, runs `cargo test`, compiles the Inno Setup installer, generates `SHA256SUMS.txt`, and publishes a GitHub Release whenever a `v*` tag is pushed.
+
+Before tagging a release:
+
+1. Update the version string consistently in:
+   - `Cargo.toml` (`version`)
+   - `build.rs` (`ProductVersion`, `FileVersion`)
+   - `packaging/wowrust.iss` (`AppVersion`, `AppVerName`, `OutputBaseFilename`)
+   - Provider User-Agents (`src/providers/curseforge.rs`, `github.rs`, `wago.rs`, `wowinterface.rs`)
+2. Commit your changes, then create and push the tag:
+
+```powershell
+git tag v0.5.2
+git push origin main --tags
+```
+
+---
+
+## Disclaimer
+
+WowRust is an independent open-source project and is not affiliated with, endorsed by, or associated with Blizzard Entertainment, CurseForge, Wago Addons, or WoWInterface.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

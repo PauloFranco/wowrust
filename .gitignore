@@ -1,0 +1,28 @@
+# Rust build outputs
+/target/
+
+# Windows installer outputs
+/packaging/dist/
+*.exe
+*.msi
+*.pdb
+
+# Local SQLite databases and runtime logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*~
