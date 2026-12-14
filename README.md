@@ -13,6 +13,19 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 
 ---
 
+## Screenshots
+
+### Midnight Edition — Liquid Glass Card Grid
+![WowRust Midnight Edition Cards View](docs/screenshots/midnight-cards.jpg)
+
+### WoW: Forever Edition — Dynamic Aurora Theme
+![WowRust Forever Edition Cards View](docs/screenshots/forever-cards.jpg)
+
+### Compact Rows Layout Toggle
+![WowRust Compact Rows View](docs/screenshots/midnight-rows.jpg)
+
+---
+
 ## Features
 
 - **Automatic Update Checks on Launch** with updatable addons automatically prioritized at the top of your list
@@ -39,6 +52,8 @@ API keys and tokens are stored locally on your machine in `%LOCALAPPDATA%\WowRus
 ---
 
 ## Installation (Windows)
+
+Each [GitHub Release](../../releases) ships a ready-to-run Windows installer (`WowRust-Setup-<version>.exe`) and `SHA256SUMS.txt` built automatically from clean source in GitHub Actions with **no bundled API keys or personal configuration**.
 
 1. Download the latest `WowRust-Setup-<version>.exe` from [GitHub Releases](../../releases).
 2. Run the installer (defaults to `C:\Program Files (x86)\WowRust`, customizable during setup).
@@ -78,7 +93,7 @@ Compile the Windows installer (`packaging\dist\WowRust-Setup-<version>.exe`):
 
 ## Creating a Release
 
-The [Release workflow](.github/workflows/release.yml) automatically builds `WowRust.exe`, runs `cargo test`, compiles the Inno Setup installer, generates `SHA256SUMS.txt`, and publishes a GitHub Release whenever a `v*` tag is pushed.
+The [Release workflow](.github/workflows/release.yml) automatically tests, compiles `WowRust.exe`, builds the clean Inno Setup Windows installer (`WowRust-Setup-<version>.exe`), generates `SHA256SUMS.txt`, and attaches both artifacts to the GitHub Release whenever a `v*` tag is pushed.
 
 Before tagging a release:
 
