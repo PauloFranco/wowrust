@@ -34,6 +34,7 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 - **Addon Details View** with full Description, Changelog, and CurseForge/Wago Screenshot Previews
 - **Per-Addon Controls** — switch release channels (`Release`, `Beta`, `Alpha`), ignore/unignore addons, or uninstall cleanly
 - **Safe Extraction** — Zip-Slip path validation and clean in-place folder replacement (without cluttering disk with redundant addon backups, preserving your WoW `WTF` settings)
+- **Built-in App Auto-Updater** — checks GitHub Releases automatically on launch, downloads verified installers in the background with a one-click restart badge, auto-applies staged updates on the next launch, and cleans up temporary update files without touching your configuration (`wowrust.db`)
 - **Client Detection & Safe Sandbox** — auto-detects Retail, Classic, Classic Era, PTR, Beta, and WoW Forever via `.build.info`, or spin up an isolated local sandbox in `%LOCALAPPDATA%\WowRust` for risk-free testing
 
 ---
@@ -105,7 +106,7 @@ Before tagging a release:
 2. Commit your changes, then create and push the tag:
 
 ```powershell
-git tag v0.5.2
+git tag v0.6.0
 git push origin main --tags
 ```
 

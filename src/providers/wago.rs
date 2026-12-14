@@ -39,7 +39,7 @@ impl WagoClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.5.2")
+            .user_agent("WowRust/0.6.0")
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing Wago HTTP client", err))?;
         Ok(Self {

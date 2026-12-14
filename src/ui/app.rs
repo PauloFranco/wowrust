@@ -26,6 +26,7 @@ use crate::tray::{self, TrayAction};
 use crate::ui::icons::{self, Icon};
 use crate::ui::ornate::{self, OrnateKind};
 use crate::ui::theme::{self, ExpansionTheme, ThemePalette};
+use crate::updater::{self, AppUpdateEvent, PendingUpdate};
 use crate::wow::client_icon;
 
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/wowrust.png");
@@ -245,6 +246,24 @@ pub enum Message {
     WindowCloseRequested(iced::window::Id),
     TrayAction(TrayAction),
     TaskbarBadgeSynced(Option<usize>),
+
+    CheckAppUpdateClicked,
+    AppUpdateEvent(AppUpdateEvent),
+    RestartToApplyAppUpdate,
+}
+
+#[derive(Debug, Clone)]
+pub enum AppUpdateState {
+    Idle,
+    Checking,
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Ready(PendingUpdate),
+    UpToDate,
+    Error(String),
 }
 
 pub struct App {
@@ -295,6 +314,7 @@ pub struct App {
     addon_transfers: HashMap<String, AddonTransferStage>,
     startup_check_pending: bool,
     last_badge_count: Option<usize>,
+    app_update_state: AppUpdateState,
 }
 
 impl App {
@@ -318,11 +338,32 @@ impl App {
             image::Handle::from_bytes(ICON_CLASSIC_PNG.to_vec()),
         );
 
+        let initial_pending_update = updater::load_valid_pending_update(&paths);
+        let initial_update_state = match initial_pending_update {
+            Some(ref pending) => AppUpdateState::Ready(pending.clone()),
+            None => AppUpdateState::Idle,
+        };
+        let initial_status = if let Some(ref pending) = initial_pending_update {
+            format!("WowRust v{} downloaded and ready to install.", pending.version)
+        } else if updater::was_cleaned_up_on_startup() {
+            format!(
+                "Updated to WowRust v{} — old update files cleaned up.",
+                updater::CURRENT_VERSION
+            )
+        } else {
+            "Ready".to_string()
+        };
+        let initial_github_token = Database::open(&paths.db_path)
+            .ok()
+            .and_then(|db| db.load_settings().ok())
+            .map(|s| s.github_token)
+            .filter(|t| !t.trim().is_empty());
+
         let mut app = Self {
             paths: paths.clone(),
             page: Page::MyAddons,
             busy_text: Some("Loading local database & WoW clients...".to_string()),
-            last_status_note: "Ready".to_string(),
+            last_status_note: initial_status,
             banner: None,
             installations: Vec::new(),
             active_installation_id: None,
@@ -358,15 +399,50 @@ impl App {
             addon_transfers: HashMap::new(),
             startup_check_pending: true,
             last_badge_count: None,
+            app_update_state: initial_update_state,
         };
         app.ensure_backdrop_decoded(ExpansionTheme::Midnight);
 
-        let task = Task::perform(
+        let snap_task = Task::perform(
             async move { ops::load_snapshot(&paths, None, true).await },
             Message::SnapshotLoaded,
         );
+        let app_update_task = app.spawn_app_update_check(false, initial_github_token);
 
-        (app, task)
+        (app, Task::batch([snap_task, app_update_task]))
+    }
+
+    fn spawn_app_update_check(
+        &mut self,
+        manual: bool,
+        token_override: Option<String>,
+    ) -> Task<Message> {
+        if matches!(
+            self.app_update_state,
+            AppUpdateState::Checking | AppUpdateState::Downloading { .. }
+        ) {
+            return Task::none();
+        }
+        if manual && !matches!(self.app_update_state, AppUpdateState::Ready(_)) {
+            self.app_update_state = AppUpdateState::Checking;
+        }
+        let paths = self.paths.clone();
+        let token = token_override.or_else(|| {
+            (!self.settings.github_token.trim().is_empty())
+                .then(|| self.settings.github_token.clone())
+        });
+        Task::run(
+            stream::channel(
+                32,
+                move |mut output: iced::futures::channel::mpsc::Sender<AppUpdateEvent>| async move {
+                    updater::check_and_stage_update_with_progress(paths, token, manual, |ev| {
+                        let _ = output.try_send(ev);
+                    })
+                    .await;
+                },
+            ),
+            Message::AppUpdateEvent,
+        )
     }
 
     fn active_installation(&self) -> Option<&WowInstallation> {
@@ -1322,6 +1398,81 @@ impl App {
                 }
                 Task::none()
             }
+            Message::CheckAppUpdateClicked => self.spawn_app_update_check(true, None),
+            Message::AppUpdateEvent(ev) => match ev {
+                AppUpdateEvent::Checking { manual } => {
+                    if manual || !matches!(self.app_update_state, AppUpdateState::Ready(_)) {
+                        self.app_update_state = AppUpdateState::Checking;
+                    }
+                    Task::none()
+                }
+                AppUpdateEvent::Downloading {
+                    version,
+                    downloaded,
+                    total,
+                } => {
+                    self.app_update_state = AppUpdateState::Downloading {
+                        version,
+                        downloaded,
+                        total,
+                    };
+                    Task::none()
+                }
+                AppUpdateEvent::Ready { update, manual } => {
+                    let msg = format!(
+                        "WowRust v{} is ready to install — click to restart & update.",
+                        update.version
+                    );
+                    self.last_status_note = msg.clone();
+                    if manual {
+                        self.banner = Some((msg, false));
+                    }
+                    self.app_update_state = AppUpdateState::Ready(update);
+                    Task::none()
+                }
+                AppUpdateEvent::UpToDate {
+                    current_version,
+                    manual,
+                    ..
+                } => {
+                    if !matches!(self.app_update_state, AppUpdateState::Ready(_)) {
+                        self.app_update_state = AppUpdateState::UpToDate;
+                    }
+                    if manual {
+                        let msg = format!("WowRust v{current_version} is up to date.");
+                        self.last_status_note = msg.clone();
+                        self.banner = Some((msg, false));
+                    }
+                    Task::none()
+                }
+                AppUpdateEvent::Error { message, manual } => {
+                    if manual {
+                        self.banner = Some((format!("App update check failed: {message}"), true));
+                    }
+                    if !matches!(self.app_update_state, AppUpdateState::Ready(_)) {
+                        self.app_update_state = AppUpdateState::Error(message);
+                    }
+                    Task::none()
+                }
+            },
+            Message::RestartToApplyAppUpdate => {
+                if let AppUpdateState::Ready(ref pending) = self.app_update_state {
+                    crate::release_single_instance_mutex();
+                    match updater::launch_staged_installer(pending) {
+                        Ok(()) => {
+                            tray::shutdown();
+                            iced::exit()
+                        }
+                        Err(err) => {
+                            let _ = crate::reacquire_single_instance_mutex();
+                            self.banner = Some((format!("Could not launch updater: {err}"), true));
+                            Task::none()
+                        }
+                    }
+                } else {
+                    Task::none()
+                }
+            }
         }
     }
 
@@ -1699,20 +1850,75 @@ impl App {
         .padding([8, 10])
         .style(theme::card_box(palette));
 
+        let mut sidebar_items = column![brand].spacing(8).height(Length::Fill);
+
+        match &self.app_update_state {
+            AppUpdateState::Ready(pending) => {
+                let badge_btn = button(
+                    row![
+                        icons::icon(Icon::Download, 14.0, palette.trim),
+                        column![
+                            text(format!("WowRust v{} ready", pending.version))
+                                .size(11)
+                                .color(palette.text_primary),
+                            text("Click to restart & update")
+                                .size(10)
+                                .color(palette.trim),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(theme::flat_transparent_button(palette))
+                .on_press(Message::RestartToApplyAppUpdate);
+                sidebar_items = sidebar_items.push(ornate::wrap_ornate(
+                    badge_btn,
+                    OrnateKind::OrnateButton { disabled: false },
+                    palette,
+                    Length::Fill,
+                ));
+            }
+            AppUpdateState::Downloading {
+                version,
+                downloaded,
+                total,
+            } => {
+                let frac = match total {
+                    Some(t) if *t > 0 => (*downloaded as f32 / *t as f32).clamp(0.0, 1.0),
+                    _ => 0.0,
+                };
+                let dl_badge = container(
+                    column![
+                        text(format!("Downloading v{version}...")).size(11).color(palette.trim),
+                        progress_bar(0.0..=1.0, frac)
+                            .length(Length::Fill)
+                            .girth(6)
+                            .style(theme::download_progress_bar(palette)),
+                    ]
+                    .spacing(4),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(theme::elevated_box(palette));
+                sidebar_items = sidebar_items.push(dl_badge);
+            }
+            _ => {}
+        }
+
         let sidebar_inner = container(
-            column![
-                brand,
-                space().height(6),
-                nav,
-                space().height(8),
-                clients_col,
-                space().height(8),
-                resources_col,
-                space().height(Length::Fill),
-                folder_card,
-            ]
-            .spacing(8)
-            .height(Length::Fill),
+            sidebar_items
+                .push(space().height(4))
+                .push(nav)
+                .push(space().height(8))
+                .push(clients_col)
+                .push(space().height(8))
+                .push(resources_col)
+                .push(space().height(Length::Fill))
+                .push(folder_card),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -3348,6 +3554,147 @@ impl App {
             );
         }
 
+        let update_checking = matches!(
+            self.app_update_state,
+            AppUpdateState::Checking | AppUpdateState::Downloading { .. }
+        );
+
+        let update_status_line: Element<'_, Message> = match &self.app_update_state {
+            AppUpdateState::Ready(pending) => row![
+                icons::icon(Icon::CircleArrowDown, 14.0, palette.trim),
+                text(format!(
+                    "WowRust v{} is downloaded and ready to install (restarting now applies it, or it will install automatically on next launch).",
+                    pending.version
+                ))
+                .size(12)
+                .color(palette.trim)
+                .width(Length::Fill),
+            ]
+            .spacing(7)
+            .align_y(Vertical::Center)
+            .into(),
+            AppUpdateState::Downloading {
+                version,
+                downloaded,
+                total,
+            } => {
+                let (pct_text, frac) = match total {
+                    Some(t) if *t > 0 => {
+                        let f = (*downloaded as f32 / *t as f32).clamp(0.0, 1.0);
+                        (format!("Downloading WowRust v{version}... {}%", (f * 100.0).round() as u32), f)
+                    }
+                    _ => (
+                        format!(
+                            "Downloading WowRust v{version}... {:.1} MB",
+                            *downloaded as f64 / (1024.0 * 1024.0)
+                        ),
+                        0.2,
+                    ),
+                };
+                column![
+                    text(pct_text).size(12).color(palette.trim),
+                    progress_bar(0.0..=1.0, frac)
+                        .length(Length::Fill)
+                        .girth(8)
+                        .style(theme::download_progress_bar(palette)),
+                ]
+                .spacing(5)
+                .into()
+            }
+            AppUpdateState::Checking => text("Checking GitHub Releases for a newer WowRust version...")
+                .size(12)
+                .color(palette.text_muted)
+                .into(),
+            AppUpdateState::UpToDate => row![
+                icons::icon(Icon::CheckCircle, 14.0, theme::ACCENT_EMERALD),
+                text(format!(
+                    "You are running the latest version (v{}).",
+                    updater::CURRENT_VERSION
+                ))
+                .size(12)
+                .color(theme::ACCENT_EMERALD),
+            ]
+            .spacing(7)
+            .align_y(Vertical::Center)
+            .into(),
+            AppUpdateState::Error(err) => row![
+                icons::icon(Icon::AlertTriangle, 14.0, theme::ACCENT_CRIMSON),
+                text(err).size(12).color(palette.text_muted).width(Length::Fill),
+            ]
+            .spacing(7)
+            .align_y(Vertical::Center)
+            .into(),
+            AppUpdateState::Idle => text(
+                "Checks GitHub Releases automatically on launch, downloads updates in the background, and cleans up old temporary update files while keeping your settings and addons.",
+            )
+            .size(12)
+            .color(palette.text_muted)
+            .into(),
+        };
+
+        let mut app_update_actions = row![
+            button(
+                row![
+                    icons::icon(Icon::Refresh, 14.0, palette.text_primary),
+                    text(if update_checking {
+                        "Checking..."
+                    } else {
+                        "Check for Updates"
+                    })
+                    .size(13),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([8, 14])
+            .style(theme::secondary_button(palette))
+            .on_press_maybe((!update_checking).then_some(Message::CheckAppUpdateClicked)),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        if let AppUpdateState::Ready(ref pending) = self.app_update_state {
+            app_update_actions = app_update_actions.push(ornate_action_button(
+                format!("Restart & Install v{}", pending.version),
+                Icon::Download,
+                false,
+                Some(Message::RestartToApplyAppUpdate),
+                [8, 14],
+                13,
+                palette,
+            ));
+        }
+
+        app_update_actions = app_update_actions.push(
+            button(text("View Releases").size(12))
+                .padding([8, 12])
+                .style(theme::secondary_button(palette))
+                .on_press(Message::OpenExternalUrl(
+                    updater::RELEASES_PAGE_URL.to_string(),
+                )),
+        );
+
+        let app_update_card = container(
+            column![
+                row![
+                    text("Application Updates")
+                        .size(16)
+                        .color(palette.text_primary),
+                    container(text(format!("v{}", updater::CURRENT_VERSION)).size(11))
+                        .padding([2, 8])
+                        .style(theme::badge_style(palette.trim)),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+                update_status_line,
+                app_update_actions,
+            ]
+            .spacing(10),
+        )
+        .width(Length::Fill)
+        .padding(16)
+        .style(theme::card_box(palette));
+
         let clients_card = container(
             column![
                 row![
@@ -3372,19 +3719,22 @@ impl App {
                 ))
                 .size(11)
                 .color(palette.text_muted),
-                vertical_scrollable(installs_col, palette),
+                installs_col,
             ]
             .spacing(10),
         )
         .width(Length::Fill)
-        .height(Length::Fill)
         .padding(16)
         .style(theme::card_box(palette));
 
         column![
             text("Settings").size(24).color(palette.text_primary),
-            api_card,
-            clients_card,
+            vertical_scrollable(
+                column![app_update_card, api_card, clients_card]
+                    .spacing(12)
+                    .width(Length::Fill),
+                palette,
+            ),
         ]
         .spacing(12)
         .height(Length::Fill)

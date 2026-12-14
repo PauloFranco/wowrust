@@ -7,11 +7,14 @@ mod paths;
 mod providers;
 mod tray;
 mod ui;
+mod updater;
 mod wow;
 
 use iced::Size;
 
+use crate::paths::AppPaths;
 use crate::ui::app::App;
+use crate::updater::StartupUpdateOutcome;
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/wowrust.png");
 
@@ -29,6 +32,23 @@ fn main() -> iced::Result {
         Some(guard) => guard,
         None => return Ok(()),
     };
+
+    if let Ok(paths) = AppPaths::resolve() {
+        match updater::handle_startup_update(
+            &paths,
+            release_single_instance_mutex,
+            || {
+                let _ = reacquire_single_instance_mutex();
+            },
+        ) {
+            StartupUpdateOutcome::InstallerLaunchedExit => {
+                return Ok(());
+            }
+            StartupUpdateOutcome::CleanedUpAfterUpdate
+            | StartupUpdateOutcome::Continue
+            | StartupUpdateOutcome::LaunchDeclinedContinue(_) => {}
+        }
+    }
 
     let icon = iced::window::icon::from_file_data(ICON_PNG, Some(image::ImageFormat::Png)).ok();
     tray::start(ICON_PNG);
@@ -81,20 +101,66 @@ fn run_verify_detect() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(windows)]
-struct SingleInstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+static SINGLE_INSTANCE_HANDLE: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+struct SingleInstanceGuard;
 
 #[cfg(windows)]
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
+        release_single_instance_mutex();
+    }
+}
+
+#[cfg(windows)]
+pub fn release_single_instance_mutex() {
+    use std::sync::atomic::Ordering;
+    let raw = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::SeqCst);
+    if raw != 0 {
         unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(
+                raw as windows_sys::Win32::Foundation::HANDLE,
+            );
         }
     }
 }
 
 #[cfg(windows)]
+pub fn reacquire_single_instance_mutex() -> bool {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    if SINGLE_INSTANCE_HANDLE.load(Ordering::SeqCst) != 0 {
+        return true;
+    }
+    let mutex_name: Vec<u16> = "Local\\WowRustDesktopMutex\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(handle) };
+        return false;
+    }
+    SINGLE_INSTANCE_HANDLE.store(handle as isize, Ordering::SeqCst);
+    true
+}
+
+#[cfg(not(windows))]
+pub fn release_single_instance_mutex() {}
+
+#[cfg(not(windows))]
+pub fn reacquire_single_instance_mutex() -> bool {
+    true
+}
+
+#[cfg(windows)]
 fn acquire_single_instance_guard() -> Option<SingleInstanceGuard> {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -109,7 +175,7 @@ fn acquire_single_instance_guard() -> Option<SingleInstanceGuard> {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         tray::signal_existing_instance();
         unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(handle);
+            CloseHandle(handle);
             let title_prefix: Vec<u16> = "WowRust\0".encode_utf16().collect();
             let hwnd = FindWindowW(std::ptr::null(), title_prefix.as_ptr());
             if !hwnd.is_null() {
@@ -120,5 +186,6 @@ fn acquire_single_instance_guard() -> Option<SingleInstanceGuard> {
         return None;
     }
 
-    Some(SingleInstanceGuard(handle))
+    SINGLE_INSTANCE_HANDLE.store(handle as isize, Ordering::SeqCst);
+    Some(SingleInstanceGuard)
 }
