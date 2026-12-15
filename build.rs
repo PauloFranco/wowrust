@@ -12,8 +12,8 @@ fn main() {
                 "FileDescription",
                 "WowRust — World of Warcraft Addon Updater",
             );
-            res.set("ProductVersion", "0.6.1");
-            res.set("FileVersion", "0.6.1");
+            res.set("ProductVersion", "0.7.0");
+            res.set("FileVersion", "0.7.0");
             if let Err(err) = res.compile() {
                 println!("cargo:warning=winresource skipped: {err}");
             }

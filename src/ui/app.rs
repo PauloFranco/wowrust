@@ -10,9 +10,9 @@ use iced::futures::SinkExt;
 use iced::stream;
 use iced::widget::{
     button, checkbox, column, container, image, pick_list, progress_bar, row, scrollable, space,
-    stack, text, text_input,
+    text, text_input,
 };
-use iced::{ContentFit, Element, Length, Task, Theme};
+use iced::{ContentFit, Element, Length, Padding, Task, Theme};
 
 use crate::db::{
     AddonActivity, AppSettingsSnapshot, Database, InstalledAddon, SETTING_CLOSE_TO_TRAY,
@@ -28,13 +28,11 @@ use crate::tray::{self, TrayAction};
 use crate::ui::icons::{self, Icon};
 use crate::ui::ornate::{self, OrnateKind};
 use crate::ui::theme::{self, ExpansionTheme, ThemePalette};
+use crate::ui::warcraft_assets::WcButtonTone;
 use crate::updater::{self, AppUpdateEvent, PendingUpdate};
 use crate::wow::client_icon;
 
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/wowrust.png");
-const BG_MIDNIGHT_JPG: &[u8] = include_bytes!("../../assets/bg_midnight.jpg");
-const BG_FOREVER_JPG: &[u8] = include_bytes!("../../assets/bg_forever.jpg");
-const BG_CLASSIC_JPG: &[u8] = include_bytes!("../../assets/bg_classic.jpg");
 const ICON_MIDNIGHT_PNG: &[u8] = include_bytes!("../../assets/icon_midnight.png");
 const ICON_FOREVER_PNG: &[u8] = include_bytes!("../../assets/icon_forever.png");
 const ICON_CLASSIC_PNG: &[u8] = include_bytes!("../../assets/icon_classic.png");
@@ -239,14 +237,12 @@ pub enum Message {
     SettingsWowPathChanged(String),
     SettingsDefaultChannelChanged(ReleaseChannel),
     SettingsCloseToTrayToggled(bool),
-    SettingsShowBgArtToggled(bool),
     SaveSettings,
     TestCurseForge,
     CurseForgeTested(Result<String, String>),
     TestWago,
     WagoTested(Result<String, String>),
     DetectClientsClicked,
-    CreateSandboxClicked,
     DismissBanner,
     WindowCloseRequested(iced::window::Id),
     TrayAction(TrayAction),
@@ -310,7 +306,6 @@ pub struct App {
     settings_channel_input: ReleaseChannel,
     logo_handle: image::Handle,
 
-    bg_handles: HashMap<ExpansionTheme, image::Handle>,
     fallback_client_icons: HashMap<ExpansionTheme, image::Handle>,
     client_icons: HashMap<i64, image::Handle>,
 
@@ -397,7 +392,6 @@ impl App {
             settings_wow_path_input: crate::wow::detector::DEFAULT_WOW_BASE_PATH.to_string(),
             settings_channel_input: ReleaseChannel::Release,
             logo_handle: image::Handle::from_bytes(LOGO_PNG.to_vec()),
-            bg_handles: HashMap::new(),
             fallback_client_icons,
             client_icons: HashMap::new(),
             image_handles: HashMap::new(),
@@ -408,7 +402,6 @@ impl App {
             last_badge_count: None,
             app_update_state: initial_update_state,
         };
-        app.ensure_backdrop_decoded(ExpansionTheme::Midnight);
 
         let snap_task = Task::perform(
             async move { ops::load_snapshot(&paths, None, true).await },
@@ -484,23 +477,6 @@ impl App {
             iced::window::close_requests().map(Message::WindowCloseRequested),
             tray::subscription().map(Message::TrayAction),
         ])
-    }
-
-    fn ensure_backdrop_decoded(&mut self, exp: ExpansionTheme) {
-        if !self.settings.show_background_art || self.bg_handles.contains_key(&exp) {
-            return;
-        }
-        let bytes = match exp {
-            ExpansionTheme::Midnight => BG_MIDNIGHT_JPG,
-            ExpansionTheme::Forever => BG_FOREVER_JPG,
-            ExpansionTheme::Classic => BG_CLASSIC_JPG,
-        };
-        if let Ok(decoded) = ::image::load_from_memory(bytes) {
-            let rgba = decoded.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            self.bg_handles
-                .insert(exp, image::Handle::from_rgba(w, h, rgba.into_raw()));
-        }
     }
 
     fn refresh_client_icons(&mut self) {
@@ -677,8 +653,6 @@ impl App {
         self.settings_channel_input =
             ReleaseChannel::from_str_lossy(&self.settings.default_release_channel);
 
-        let exp = self.active_expansion_theme();
-        self.ensure_backdrop_decoded(exp);
         self.refresh_client_icons();
 
         if let Some(msg) = snap.message {
@@ -826,8 +800,6 @@ impl App {
                 self.active_installation_id = Some(inst.id);
                 self.selected_detail = None;
                 self.confirm_uninstall_id = None;
-                let exp = ExpansionTheme::from_flavor(&inst.flavor);
-                self.ensure_backdrop_decoded(exp);
                 let paths = self.paths.clone();
                 let id = inst.id;
                 self.busy_text = Some(format!("Loading {}...", format_client_label(&inst)));
@@ -1332,20 +1304,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SettingsShowBgArtToggled(enabled) => {
-                self.settings.show_background_art = enabled;
-                if enabled {
-                    let exp = self.active_expansion_theme();
-                    self.ensure_backdrop_decoded(exp);
-                }
-                if let Ok(db) = Database::open(&self.paths.db_path) {
-                    let _ = db.set_setting(
-                        SETTING_SHOW_BG_ART,
-                        Some(if enabled { "true" } else { "false" }),
-                    );
-                }
-                Task::none()
-            }
             Message::SaveSettings => {
                 if let Ok(db) = Database::open(&self.paths.db_path) {
                     if !self.settings_api_key_input.trim().is_empty() {
@@ -1442,16 +1400,6 @@ impl App {
                 let paths = self.paths.clone();
                 let inst_id = self.active_installation_id;
                 Task::perform(ops::detect_clients(paths, inst_id), Message::SnapshotLoaded)
-            }
-            Message::CreateSandboxClicked => {
-                if self.busy_text.is_some() {
-                    return Task::none();
-                }
-                self.busy_text = Some("Creating Safe Test Sandbox & scanning...".to_string());
-                let paths = self.paths.clone();
-                self.page = Page::MyAddons;
-                self.selected_detail = None;
-                Task::perform(ops::create_sandbox(paths), Message::SnapshotLoaded)
             }
             Message::DismissBanner => {
                 self.banner = None;
@@ -1591,10 +1539,14 @@ impl App {
                 container(
                     row![
                         text(msg).size(13).width(Length::Fill),
-                        button(text("Dismiss").size(12))
-                            .padding([4, 10])
-                            .style(theme::secondary_button(palette))
-                            .on_press(Message::DismissBanner),
+                        wc_text_button(
+                            "Dismiss",
+                            WcButtonTone::Iron,
+                            false,
+                            Some(Message::DismissBanner),
+                            [4, 10],
+                            12,
+                        ),
                     ]
                     .spacing(10)
                     .align_y(Vertical::Center),
@@ -1612,83 +1564,77 @@ impl App {
             .as_deref()
             .unwrap_or(self.last_status_note.as_str());
         let footer_badge_color = if self.busy_text.is_some() {
-            palette.trim
+            palette.accent_bright
         } else {
-            palette.text_muted
+            palette.trim
         };
-        let footer_strip = container(
-            row![
-                text(if self.busy_text.is_some() {
-                    "WORKING"
-                } else {
-                    "STATUS"
-                })
-                .size(10)
-                .color(footer_badge_color),
-                text(footer_text)
-                    .size(12)
-                    .color(if self.busy_text.is_some() {
-                        palette.text_primary
+        let flavor_str = self
+            .active_installation()
+            .map(|i| i.flavor.as_str())
+            .unwrap_or("retail");
+        let footer_strip = ornate::wrap_ornate(
+            container(
+                row![
+                    text(if self.busy_text.is_some() {
+                        "WORKING"
                     } else {
-                        palette.text_muted
+                        "STATUS"
                     })
-                    .width(Length::Fill),
-                text(format!(
-                    "{} Edition",
-                    exp.badge_label(
-                        self.active_installation()
-                            .map(|i| i.flavor.as_str())
-                            .unwrap_or("retail"),
-                    )
-                ))
-                .size(11)
-                .color(palette.text_muted),
-            ]
-            .spacing(10)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([6, 12])
-        .style(theme::status_footer_box(palette));
+                    .size(10)
+                    .color(footer_badge_color),
+                    text(footer_text)
+                        .size(12)
+                        .color(if self.busy_text.is_some() {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        })
+                        .width(Length::Fill),
+                    text(format!("{} Edition", exp.badge_label(flavor_str)))
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 14]),
+            OrnateKind::WoodBar,
+            palette,
+            Length::Fill,
+        );
 
         main_col = main_col.push(footer_strip);
 
         let main_area = container(main_col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([16, 20]);
+            .padding(Padding {
+                top: 28.0,
+                right: 20.0,
+                bottom: 28.0,
+                left: 20.0,
+            });
 
-        let foreground = row![sidebar, main_area]
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let main_stone_panel = ornate::wrap_ornate_sized(
+            main_area,
+            OrnateKind::MainStoneFrame {
+                show_atmosphere: true,
+            },
+            palette,
+            Length::Fill,
+            Length::Fill,
+        );
 
-        let base_bg = container(space().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::solid_bg_box(palette.bg_root));
-
-        let scrim = container(space().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::scrim_overlay(palette));
-
-        if self.settings.show_background_art
-            && let Some(bg_handle) = self.bg_handles.get(&exp)
-        {
-            let bg_img = image(bg_handle.clone())
+        container(
+            row![sidebar, main_stone_panel]
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Cover);
-            stack![base_bg, bg_img, scrim, foreground]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            stack![base_bg, scrim, foreground]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        }
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::solid_bg_box(palette.bg_root))
+        .into()
     }
 
     fn render_addon_icon<'a>(
@@ -1776,18 +1722,27 @@ impl App {
         let total_count = self.addons.len();
         let updates_count = self.addons.iter().filter(|a| a.has_update()).count();
 
-        let brand = row![
-            image(self.logo_handle.clone()).width(36).height(36),
-            column![
-                text("WowRust").size(19).color(palette.text_primary),
-                text(concat!("v", env!("CARGO_PKG_VERSION")))
-                    .size(11)
-                    .color(palette.text_muted),
-            ]
-            .spacing(1),
-        ]
-        .spacing(10)
-        .align_y(Vertical::Center);
+        let brand = ornate::wrap_ornate(
+            container(
+                row![
+                    image(self.logo_handle.clone()).width(36).height(36),
+                    column![
+                        text("WowRust").size(19).color(palette.text_primary),
+                        text(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .size(11)
+                            .color(palette.trim),
+                    ]
+                    .spacing(1),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([10, 12]),
+            OrnateKind::BrandPlaque,
+            palette,
+            Length::Fill,
+        );
 
         let my_addons_label = if total_count > 0 {
             format!("My Addons ({total_count})")
@@ -1859,15 +1814,25 @@ impl App {
                 .spacing(8)
                 .align_y(Vertical::Center);
                 if is_active {
-                    client_row = client_row.push(icons::icon(Icon::Sparkle, 14.0, palette.accent));
+                    client_row =
+                        client_row.push(icons::icon(Icon::Sparkle, 14.0, palette.accent_bright));
                 }
-                clients_col = clients_col.push(
+                let client_elem: Element<'_, Message> = if is_active {
+                    let client_btn = button(client_row)
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .style(theme::nav_button(palette, true))
+                        .on_press(Message::SelectInstallation(inst_clone));
+                    ornate::wrap_ornate(client_btn, OrnateKind::ActiveClient, palette, Length::Fill)
+                } else {
                     button(client_row)
                         .width(Length::Fill)
                         .padding([8, 10])
-                        .style(theme::client_button(palette, is_active))
-                        .on_press(Message::SelectInstallation(inst_clone)),
-                );
+                        .style(theme::client_button(palette, false))
+                        .on_press(Message::SelectInstallation(inst_clone))
+                        .into()
+                };
+                clients_col = clients_col.push(client_elem);
             }
         }
 
@@ -1906,70 +1871,65 @@ impl App {
             .map(|i| shorten_path(&i.addons_path, 26))
             .unwrap_or_else(|| "No installation selected".to_string());
 
-        let folder_card = container(
-            row![
-                column![
-                    text("WoW AddOns Folder:")
-                        .size(10)
-                        .color(palette.text_muted),
-                    text(folder_path).size(11).color(palette.text_primary),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                button(
-                    row![
-                        icons::icon(Icon::FolderOpen, 13.0, palette.text_primary),
-                        text("Open").size(11),
+        let open_disabled = self.active_installation().is_none();
+        let folder_card = ornate::wrap_ornate(
+            container(
+                row![
+                    column![
+                        text("WoW AddOns Folder:")
+                            .size(10)
+                            .color(palette.text_muted),
+                        text(folder_path).size(11).color(palette.text_primary),
                     ]
-                    .spacing(5)
-                    .align_y(Vertical::Center),
-                )
-                .padding([5, 9])
-                .style(theme::secondary_button(palette))
-                .on_press_maybe(
-                    self.active_installation()
-                        .is_some()
-                        .then_some(Message::OpenActiveAddonsFolder),
-                ),
-            ]
-            .spacing(6)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 10])
-        .style(theme::card_box(palette));
+                    .spacing(2)
+                    .width(Length::Fill),
+                    wc_text_button(
+                        "Open",
+                        WcButtonTone::Brass,
+                        open_disabled,
+                        (!open_disabled).then_some(Message::OpenActiveAddonsFolder),
+                        [6, 14],
+                        11,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 10]),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
+        );
 
         let mut sidebar_items = column![brand].spacing(8).height(Length::Fill);
 
         match &self.app_update_state {
             AppUpdateState::Ready(pending) => {
-                let badge_btn = button(
+                let hero_tone = WcButtonTone::Blue;
+                let badge_btn = ornate::wc_button(
                     row![
-                        icons::icon(Icon::Download, 14.0, palette.trim),
+                        icons::icon(Icon::Download, 14.0, hero_tone.text_color()),
                         column![
                             text(format!("WowRust v{} ready", pending.version))
                                 .size(11)
-                                .color(palette.text_primary),
+                                .wrapping(text::Wrapping::None),
                             text("Click to restart & update")
                                 .size(10)
-                                .color(palette.trim),
+                                .color(palette.trim)
+                                .wrapping(text::Wrapping::None),
                         ]
-                        .spacing(1)
-                        .width(Length::Fill),
+                        .spacing(1),
                     ]
                     .spacing(8)
                     .align_y(Vertical::Center),
-                )
-                .width(Length::Fill)
-                .padding([7, 10])
-                .style(theme::flat_transparent_button(palette))
-                .on_press(Message::RestartToApplyAppUpdate);
-                sidebar_items = sidebar_items.push(ornate::wrap_ornate(
-                    badge_btn,
-                    OrnateKind::OrnateButton { disabled: false },
-                    palette,
-                    Length::Fill,
-                ));
+                    hero_tone,
+                    false,
+                    true,
+                    [7, 10],
+                    Some(Message::RestartToApplyAppUpdate),
+                );
+                sidebar_items = sidebar_items.push(container(badge_btn).width(Length::Fill));
             }
             AppUpdateState::Downloading {
                 version,
@@ -2015,9 +1975,9 @@ impl App {
 
         ornate::wrap_ornate_sized(
             sidebar_inner,
-            OrnateKind::LiquidGlassSidebar,
+            OrnateKind::WarcraftSidebar,
             palette,
-            Length::Fixed(248.0),
+            Length::Fixed(252.0),
             Length::Fill,
         )
     }
@@ -2058,91 +2018,69 @@ impl App {
         let active = self.active_installation();
         let is_busy = self.busy_text.is_some();
 
-        let mut title_row = row![text("My Addons").size(24).color(palette.text_primary)]
-            .spacing(10)
-            .align_y(Vertical::Center);
-        if let Some(inst) = active {
-            let exp_label = format_client_label(inst);
-            title_row = title_row.push(
-                container(text(exp_label).size(11))
-                    .padding([4, 10])
-                    .style(theme::badge_style(palette.trim)),
-            );
-            if inst.is_sandbox {
-                title_row = title_row.push(
-                    container(text("SANDBOX").size(10))
-                        .padding([3, 8])
-                        .style(theme::badge_style(theme::ACCENT_GOLD)),
-                );
-            }
-        }
-
         let eligible_updates = self
             .addons
             .iter()
             .filter(|a| !a.is_ignored && a.allow_distribution && a.status == "update_available")
             .count();
 
+        let update_all_disabled = is_busy || eligible_updates == 0;
+        let check_disabled = is_busy || active.is_none();
         let actions = row![
-            ornate_action_button(
-                format!("Update All ({eligible_updates})"),
-                Icon::Download,
-                is_busy || eligible_updates == 0,
-                (!is_busy && eligible_updates > 0).then_some(Message::UpdateAllClicked),
-                [9, 16],
-                13,
-                palette,
+            wc_hero_button(
+                format!("UPDATE ALL ({eligible_updates})"),
+                WcButtonTone::Blue,
+                update_all_disabled,
+                (!update_all_disabled).then_some(Message::UpdateAllClicked),
+                [9, 19],
+                12,
             ),
-            button(
-                row![
-                    icons::icon(Icon::Refresh, 14.0, palette.text_primary),
-                    text("Check for Updates").size(13),
-                ]
-                .spacing(7)
-                .align_y(Vertical::Center),
-            )
-            .padding([9, 14])
-            .style(theme::secondary_button(palette))
-            .on_press_maybe(
-                (!is_busy && active.is_some()).then_some(Message::CheckUpdatesClicked)
+            wc_text_button(
+                "Check for Updates",
+                WcButtonTone::Bronze,
+                check_disabled,
+                (!check_disabled).then_some(Message::CheckUpdatesClicked),
+                [9, 17],
+                12,
             ),
-            button(
-                row![
-                    icons::icon(Icon::Scan, 14.0, palette.text_primary),
-                    text("Re-Scan").size(13),
-                ]
-                .spacing(7)
-                .align_y(Vertical::Center),
-            )
-            .padding([9, 14])
-            .style(theme::secondary_button(palette))
-            .on_press_maybe((!is_busy && active.is_some()).then_some(Message::ScanClicked)),
+            wc_text_button(
+                "Re-Scan",
+                WcButtonTone::Iron,
+                check_disabled,
+                (!check_disabled).then_some(Message::ScanClicked),
+                [9, 17],
+                12,
+            ),
         ]
         .spacing(8)
         .align_y(Vertical::Center);
 
-        let top_bar = row![title_row, space().width(Length::Fill), actions]
-            .spacing(12)
-            .align_y(Vertical::Center);
+        let search_box = ornate::wrap_ornate(
+            container(
+                row![
+                    icons::icon(Icon::Search, 15.0, palette.text_muted),
+                    text_input(
+                        "Search by addon name, author, or folder...",
+                        &self.addon_search,
+                    )
+                    .on_input(Message::AddonSearchChanged)
+                    .padding([7, 4])
+                    .width(Length::Fill)
+                    .style(theme::transparent_input(palette)),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([2, 12]),
+            OrnateKind::WoodBar,
+            palette,
+            Length::Fill,
+        );
 
-        let search_box = container(
-            row![
-                icons::icon(Icon::Search, 15.0, palette.text_muted),
-                text_input(
-                    "Search by addon name, author, or folder...",
-                    &self.addon_search,
-                )
-                .on_input(Message::AddonSearchChanged)
-                .padding([7, 4])
-                .width(Length::Fill)
-                .style(theme::transparent_input(palette)),
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([2, 10])
-        .style(theme::card_box(palette));
+        let top_bar = row![search_box, actions]
+            .spacing(10)
+            .align_y(Vertical::Center);
 
         let mut filter_row = row![].spacing(6).align_y(Vertical::Center);
         for f in AddonFilter::ALL {
@@ -2213,7 +2151,7 @@ impl App {
             .spacing(10)
             .align_y(Vertical::Center);
 
-        let mut root = column![top_bar, search_box, controls_row]
+        let mut root = column![top_bar, controls_row]
             .spacing(10)
             .height(Length::Fill);
 
@@ -2226,10 +2164,14 @@ impl App {
                         text("Add a CurseForge API key or Wago Access Key in Settings to match fingerprints and download updates.")
                             .size(13)
                             .width(Length::Fill),
-                        button(text("Open Settings").size(12))
-                            .padding([6, 12])
-                            .style(theme::primary_glow_button(palette))
-                            .on_press(Message::Navigate(Page::Settings)),
+                        wc_text_button(
+                            "Open Settings",
+                            WcButtonTone::Blue,
+                            false,
+                            Some(Message::Navigate(Page::Settings)),
+                            [6, 12],
+                            12,
+                        ),
                     ]
                     .spacing(10)
                     .align_y(Vertical::Center),
@@ -2257,31 +2199,38 @@ impl App {
             .collect();
 
         let content_elem: Element<'_, Message> = if filtered.is_empty() {
-            container(
-                column![
-                    text(if self.addons.is_empty() {
-                        "No addons scanned yet for this installation."
-                    } else {
-                        "No addons match your current filter."
-                    })
-                    .size(15)
-                    .color(palette.text_muted),
-                    button(text("Scan Now").size(13))
-                        .padding([8, 14])
-                        .style(theme::primary_glow_button(palette))
-                        .on_press_maybe(
-                            (!is_busy && active.is_some()).then_some(Message::ScanClicked)
+            let scan_disabled = is_busy || active.is_none();
+            ornate::wrap_ornate_sized(
+                container(
+                    column![
+                        text(if self.addons.is_empty() {
+                            "No addons scanned yet for this installation."
+                        } else {
+                            "No addons match your current filter."
+                        })
+                        .size(15)
+                        .color(palette.text_muted),
+                        wc_text_button(
+                            "Scan Now",
+                            WcButtonTone::Blue,
+                            scan_disabled,
+                            (!scan_disabled).then_some(Message::ScanClicked),
+                            [8, 14],
+                            13,
                         ),
-                ]
-                .spacing(10)
-                .align_x(Horizontal::Center),
+                    ]
+                    .spacing(10)
+                    .align_x(Horizontal::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+                OrnateKind::StonePanel,
+                palette,
+                Length::Fill,
+                Length::Fill,
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(theme::card_box(palette))
-            .into()
         } else {
             let mut list_col = column![].spacing(10).width(Length::Fill);
             match self.addon_view_mode {
@@ -2374,7 +2323,7 @@ impl App {
                 column![
                     text(title_str)
                         .size(16)
-                        .color(palette.text_primary)
+                        .color(theme::TEXT_WHITE)
                         .wrapping(text::Wrapping::None),
                     text(author_str)
                         .size(12)
@@ -2468,41 +2417,41 @@ impl App {
             ));
         } else if addon.status == "update_available" && !addon.is_ignored {
             if addon.allow_distribution {
-                action_btns = action_btns.push(ornate_action_button(
+                action_btns = action_btns.push(wc_text_button(
                     "Update",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
-                    [6, 12],
-                    12,
-                    palette,
+                    [7, 14],
+                    11,
                 ));
             } else {
-                action_btns = action_btns.push(ornate_action_button(
+                action_btns = action_btns.push(wc_text_button(
                     "Download",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::StartManualUpdate(addon.clone())),
-                    [6, 12],
-                    12,
-                    palette,
+                    [7, 14],
+                    11,
                 ));
             }
         }
 
-        action_btns = action_btns.push(ignore_action_button(addon, [5, 8], 11, palette));
+        action_btns = action_btns.push(ignore_action_button(addon, [7, 14], 11));
 
         if self.confirm_uninstall_id == Some(addon.id) {
             action_btns = action_btns
-                .push(confirm_remove_button("Confirm", is_busy, addon, [5, 8], 11))
-                .push(
-                    button(text("Cancel").size(11))
-                        .padding([5, 8])
-                        .style(theme::secondary_button(palette))
-                        .on_press(Message::CancelUninstall),
-                );
+                .push(confirm_remove_button("Confirm", is_busy, addon, [7, 14], 11))
+                .push(wc_text_button(
+                    "Cancel",
+                    WcButtonTone::Slate,
+                    false,
+                    Some(Message::CancelUninstall),
+                    [7, 14],
+                    11,
+                ));
         } else {
-            action_btns = action_btns.push(remove_action_button(addon.id, [5, 8], 11));
+            action_btns = action_btns.push(remove_action_button(addon.id, [7, 14], 11));
         }
 
         let bottom_row = row![left_meta, space().width(Length::Fill), action_btns]
@@ -2522,7 +2471,7 @@ impl App {
                 is_manual: is_manual_update,
             }
         } else {
-            OrnateKind::LiquidGlassCard
+            OrnateKind::WoodCard
         };
         ornate::wrap_ornate_sized(
             inner,
@@ -2542,7 +2491,7 @@ impl App {
         let folders = addon.folders();
         let icon = self.render_addon_icon(addon.thumbnail_url.as_deref(), &addon.name, 36.0, palette);
 
-        let mut meta_row = row![text(&addon.name).size(14).color(palette.text_primary)]
+        let mut meta_row = row![text(&addon.name).size(14).color(theme::TEXT_WHITE)]
             .spacing(6)
             .align_y(Vertical::Center);
 
@@ -2606,41 +2555,41 @@ impl App {
             ));
         } else if addon.status == "update_available" && !addon.is_ignored {
             if addon.allow_distribution {
-                btns = btns.push(ornate_action_button(
+                btns = btns.push(wc_text_button(
                     "Update",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::UpdateAddon(addon.clone())),
-                    [6, 11],
-                    12,
-                    palette,
+                    [7, 14],
+                    11,
                 ));
             } else {
-                btns = btns.push(ornate_action_button(
+                btns = btns.push(wc_text_button(
                     "Download",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::StartManualUpdate(addon.clone())),
-                    [6, 11],
-                    12,
-                    palette,
+                    [7, 14],
+                    11,
                 ));
             }
         }
 
-        btns = btns.push(ignore_action_button(addon, [5, 8], 12, palette));
+        btns = btns.push(ignore_action_button(addon, [7, 14], 11));
 
         if self.confirm_uninstall_id == Some(addon.id) {
             btns = btns
-                .push(confirm_remove_button("Confirm", is_busy, addon, [5, 8], 12))
-                .push(
-                    button(text("Cancel").size(12))
-                        .padding([5, 8])
-                        .style(theme::secondary_button(palette))
-                        .on_press(Message::CancelUninstall),
-                );
+                .push(confirm_remove_button("Confirm", is_busy, addon, [7, 14], 11))
+                .push(wc_text_button(
+                    "Cancel",
+                    WcButtonTone::Slate,
+                    false,
+                    Some(Message::CancelUninstall),
+                    [7, 14],
+                    11,
+                ));
         } else {
-            btns = btns.push(remove_action_button(addon.id, [5, 8], 12));
+            btns = btns.push(remove_action_button(addon.id, [7, 14], 11));
         }
 
         let has_update = addon.has_update();
@@ -2703,7 +2652,7 @@ impl App {
                 is_manual: is_manual_update,
             }
         } else {
-            OrnateKind::LiquidGlassCard
+            OrnateKind::WoodBar
         };
         ornate::wrap_ornate(inner, kind, palette, Length::Fill)
     }
@@ -2726,7 +2675,7 @@ impl App {
 
         let title_meta = column![
             row![
-                text(&detail.name).size(20).color(palette.text_primary),
+                text(&detail.name).size(20).color(theme::TEXT_WHITE),
                 if let Some(dl) = detail.download_count {
                     container(text(format!("{} downloads", format_downloads_words(dl))).size(11))
                         .padding([2, 8])
@@ -2745,10 +2694,14 @@ impl App {
         let header = row![
             icon,
             title_meta,
-            button(text("Close").size(13))
-                .padding([7, 14])
-                .style(theme::secondary_button(palette))
-                .on_press(Message::CloseAddonDetail),
+            wc_text_button(
+                "Close",
+                WcButtonTone::Iron,
+                false,
+                Some(Message::CloseAddonDetail),
+                [7, 14],
+                13,
+            ),
         ]
         .spacing(12)
         .align_y(Vertical::Center);
@@ -2804,12 +2757,14 @@ impl App {
                         [7, 12],
                         12,
                     ))
-                    .push(
-                        button(text("Cancel").size(12))
-                            .padding([7, 12])
-                            .style(theme::secondary_button(palette))
-                            .on_press(Message::CancelUninstall),
-                    );
+                    .push(wc_text_button(
+                        "Cancel",
+                        WcButtonTone::Slate,
+                        false,
+                        Some(Message::CancelUninstall),
+                        [7, 12],
+                        12,
+                    ));
             } else {
                 footer_left = footer_left.push(remove_action_button(installed.id, [7, 14], 12));
             }
@@ -2821,12 +2776,14 @@ impl App {
                 "View on {}",
                 ProviderKind::from_str_lossy(&detail.provider).label()
             );
-            footer_right = footer_right.push(
-                button(text(view_label).size(12))
-                    .padding([7, 14])
-                    .style(theme::secondary_button(palette))
-                    .on_press(Message::OpenExternalUrl(url.clone())),
-            );
+            footer_right = footer_right.push(wc_text_button(
+                view_label,
+                WcButtonTone::Brass,
+                false,
+                Some(Message::OpenExternalUrl(url.clone())),
+                [7, 14],
+                12,
+            ));
         }
 
         let transfer_key_opt = detail
@@ -2846,24 +2803,22 @@ impl App {
                     palette,
                 ));
             } else if installed.status == "update_available" && installed.allow_distribution {
-                footer_right = footer_right.push(ornate_action_button(
+                footer_right = footer_right.push(wc_text_button(
                     "Update Now",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::UpdateAddon(installed.clone())),
                     [8, 14],
                     12,
-                    palette,
                 ));
             } else if installed.status == "update_available" {
-                footer_right = footer_right.push(ornate_action_button(
+                footer_right = footer_right.push(wc_text_button(
                     "Download Update",
-                    Icon::Download,
+                    WcButtonTone::Blue,
                     is_busy,
                     (!is_busy).then(|| Message::StartManualUpdate(installed.clone())),
                     [8, 14],
                     12,
-                    palette,
                 ));
             } else {
                 footer_right = footer_right.push(
@@ -2883,6 +2838,7 @@ impl App {
             let already = self.addons.iter().any(|a| {
                 a.provider == detail.provider && a.external_id.as_deref() == Some(ext_id.as_str())
             });
+            let install_disabled = is_busy || self.active_installation_id.is_none();
             if let Some(stage) = transfer_stage {
                 footer_right = footer_right.push(render_transfer_progress_with_cancel(
                     stage,
@@ -2899,30 +2855,28 @@ impl App {
             } else if detail.allow_distribution {
                 let prov_clone = detail.provider.clone();
                 let ext_clone = ext_id.clone();
-                footer_right = footer_right.push(ornate_action_button(
+                footer_right = footer_right.push(wc_text_button(
                     "Install",
-                    Icon::Download,
-                    is_busy || self.active_installation_id.is_none(),
-                    (!is_busy && self.active_installation_id.is_some()).then(|| {
+                    WcButtonTone::Blue,
+                    install_disabled,
+                    (!install_disabled).then(|| {
                         Message::InstallFromDetail(prov_clone.clone(), ext_clone.clone())
                     }),
                     [8, 16],
                     12,
-                    palette,
                 ));
             } else {
                 let prov_clone = detail.provider.clone();
                 let ext_clone = ext_id.clone();
-                footer_right = footer_right.push(ornate_action_button(
+                footer_right = footer_right.push(wc_text_button(
                     "Download",
-                    Icon::Download,
-                    is_busy || self.active_installation_id.is_none(),
-                    (!is_busy && self.active_installation_id.is_some()).then(|| {
+                    WcButtonTone::Blue,
+                    install_disabled,
+                    (!install_disabled).then(|| {
                         Message::StartManualRemoteInstall(prov_clone.clone(), ext_clone.clone())
                     }),
                     [8, 16],
                     12,
-                    palette,
                 ));
             }
         }
@@ -2930,22 +2884,26 @@ impl App {
         let footer =
             row![footer_left, space().width(Length::Fill), footer_right].align_y(Vertical::Center);
 
-        container(
-            column![
-                header,
-                tabs,
-                container(tab_body).height(Length::Fill),
-                footer
-            ]
-            .spacing(14)
+        ornate::wrap_ornate_sized(
+            container(
+                column![
+                    header,
+                    tabs,
+                    container(tab_body).height(Length::Fill),
+                    footer
+                ]
+                .spacing(14)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
             .width(Length::Fill)
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .padding(16),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
+            Length::Fill,
         )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(16)
-        .style(theme::card_box(palette))
-        .into()
     }
 
     fn view_detail_description_tab<'a>(
@@ -3171,26 +3129,34 @@ impl App {
         };
 
         let controls = row![
-            button(text("< Prev").size(12))
-                .padding([5, 10])
-                .style(theme::secondary_button(palette))
-                .on_press_maybe(
-                    (active_idx > 0).then(|| Message::SelectScreenshot(active_idx - 1))
-                ),
-            button(text("Next >").size(12))
-                .padding([5, 10])
-                .style(theme::secondary_button(palette))
-                .on_press_maybe(
-                    (active_idx + 1 < count).then(|| Message::SelectScreenshot(active_idx + 1))
-                ),
+            wc_text_button(
+                "< Prev",
+                WcButtonTone::Iron,
+                active_idx == 0,
+                (active_idx > 0).then(|| Message::SelectScreenshot(active_idx - 1)),
+                [5, 10],
+                12,
+            ),
+            wc_text_button(
+                "Next >",
+                WcButtonTone::Iron,
+                active_idx + 1 >= count,
+                (active_idx + 1 < count).then(|| Message::SelectScreenshot(active_idx + 1)),
+                [5, 10],
+                12,
+            ),
             text(caption)
                 .size(12)
                 .color(palette.text_muted)
                 .width(Length::Fill),
-            button(text("Open Full Image").size(12))
-                .padding([5, 12])
-                .style(theme::secondary_button(palette))
-                .on_press(Message::OpenExternalUrl(active_sc.url.clone())),
+            wc_text_button(
+                "Open Full Image",
+                WcButtonTone::Brass,
+                false,
+                Some(Message::OpenExternalUrl(active_sc.url.clone())),
+                [5, 12],
+                12,
+            ),
         ]
         .spacing(8)
         .align_y(Vertical::Center);
@@ -3235,16 +3201,9 @@ impl App {
             })
             .collect();
 
-        let mut header_row = row![text("Explore Addons").size(24).color(palette.text_primary)]
+        let header_row = row![text("Explore Addons").size(24).color(palette.text_primary)]
             .spacing(10)
             .align_y(Vertical::Center);
-        if let Some(inst) = active {
-            header_row = header_row.push(
-                container(text(format_client_label(inst)).size(11))
-                    .padding([4, 10])
-                    .style(theme::badge_style(palette.trim)),
-            );
-        }
 
         let gh_transfer_stage = GitHubClient::parse_repo_slug(&self.github_url_input)
             .and_then(|slug| self.addon_transfers.get(&transfer_key("github", &slug)));
@@ -3252,87 +3211,101 @@ impl App {
         let gh_action: Element<'_, Message> = if let Some(stage) = gh_transfer_stage {
             render_transfer_progress(stage, 165.0, palette)
         } else {
-            button(text("Install GitHub").size(12))
-                .padding([8, 14])
-                .style(theme::secondary_button(palette))
-                .on_press_maybe(
-                    (!is_busy && active.is_some() && !self.github_url_input.trim().is_empty())
-                        .then_some(Message::InstallGithubUrlClicked),
-                )
-                .into()
+            let gh_disabled =
+                is_busy || active.is_none() || self.github_url_input.trim().is_empty();
+            wc_text_button(
+                "Install GitHub",
+                WcButtonTone::Blue,
+                gh_disabled,
+                (!gh_disabled).then_some(Message::InstallGithubUrlClicked),
+                [8, 14],
+                12,
+            )
         };
 
-        let search_bar = container(
-            column![
-                header_row,
-                row![
-                    text_input(
-                        "Search CurseForge, Wago, or WoWInterface addons (e.g. HandyNotes, Details, Plumber)...",
-                        &self.browse_query
-                    )
-                    .on_input(Message::BrowseQueryChanged)
-                    .on_submit(Message::SubmitBrowseSearch)
-                    .padding(9)
-                    .width(Length::Fill)
-                    .style(theme::dark_input(palette)),
-                    pick_list(
-                        BrowseProvider::ALL.as_slice(),
-                        Some(self.browse_provider),
-                        Message::BrowseProviderChanged,
-                    )
-                    .padding([8, 10])
-                    .style(theme::dark_pick_list(palette)),
-                    pick_list(
-                        BrowseSort::ALL.as_slice(),
-                        Some(self.browse_sort),
-                        Message::BrowseSortChanged,
-                    )
-                    .padding([8, 10])
-                    .style(theme::dark_pick_list(palette)),
-                    button(text("Search").size(13))
-                        .padding([9, 16])
-                        .style(theme::primary_glow_button(palette))
-                        .on_press_maybe((!is_busy).then_some(Message::SubmitBrowseSearch)),
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
-                row![
-                    text_input(
-                        "Or paste a GitHub repo URL (e.g. https://github.com/owner/repo)...",
-                        &self.github_url_input
-                    )
-                    .on_input(Message::GithubUrlChanged)
-                    .on_submit(Message::InstallGithubUrlClicked)
-                    .padding(7)
-                    .width(Length::Fill)
-                    .style(theme::dark_input(palette)),
-                    gh_action,
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
-            ]
-            .spacing(10),
-        )
-        .width(Length::Fill)
-        .padding(14)
-        .style(theme::card_box(palette));
-
-        let results_elem: Element<'_, Message> = if self.browse_results.is_empty() {
+        let search_bar = ornate::wrap_ornate(
             container(
-                text(if self.browse_searched {
-                    "No addons found. Try a different search term, switch provider, or check Settings."
-                } else {
-                    "Search CurseForge, Wago, or WoWInterface — or paste a GitHub repo URL to install addons."
-                })
-                .size(14)
-                .color(palette.text_muted),
+                column![
+                    header_row,
+                    row![
+                        text_input(
+                            "Search CurseForge, Wago, or WoWInterface addons (e.g. HandyNotes, Details, Plumber)...",
+                            &self.browse_query
+                        )
+                        .on_input(Message::BrowseQueryChanged)
+                        .on_submit(Message::SubmitBrowseSearch)
+                        .padding(9)
+                        .width(Length::Fill)
+                        .style(theme::dark_input(palette)),
+                        pick_list(
+                            BrowseProvider::ALL.as_slice(),
+                            Some(self.browse_provider),
+                            Message::BrowseProviderChanged,
+                        )
+                        .padding([8, 10])
+                        .style(theme::dark_pick_list(palette)),
+                        pick_list(
+                            BrowseSort::ALL.as_slice(),
+                            Some(self.browse_sort),
+                            Message::BrowseSortChanged,
+                        )
+                        .padding([8, 10])
+                        .style(theme::dark_pick_list(palette)),
+                        wc_text_button(
+                            "Search",
+                            WcButtonTone::Blue,
+                            is_busy,
+                            (!is_busy).then_some(Message::SubmitBrowseSearch),
+                            [9, 16],
+                            13,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                    row![
+                        text_input(
+                            "Or paste a GitHub repo URL (e.g. https://github.com/owner/repo)...",
+                            &self.github_url_input
+                        )
+                        .on_input(Message::GithubUrlChanged)
+                        .on_submit(Message::InstallGithubUrlClicked)
+                        .padding(7)
+                        .width(Length::Fill)
+                        .style(theme::dark_input(palette)),
+                        gh_action,
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                ]
+                .spacing(10),
             )
             .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(theme::card_box(palette))
-            .into()
+            .padding(14),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
+        );
+
+        let results_elem: Element<'_, Message> = if self.browse_results.is_empty() {
+            ornate::wrap_ornate_sized(
+                container(
+                    text(if self.browse_searched {
+                        "No addons found. Try a different search term, switch provider, or check Settings."
+                    } else {
+                        "Search CurseForge, Wago, or WoWInterface — or paste a GitHub repo URL to install addons."
+                    })
+                    .size(14)
+                    .color(palette.text_muted),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+                OrnateKind::StonePanel,
+                palette,
+                Length::Fill,
+                Length::Fill,
+            )
         } else {
             let table_header = container(
                 row![
@@ -3385,41 +3358,41 @@ impl App {
                         .style(theme::badge_style(theme::ACCENT_EMERALD))
                         .into()
                 } else if !remote.allow_distribution {
-                    button(
-                        row![
-                            icons::icon(Icon::Download, 12.0, palette.text_primary),
-                            text("Download").size(12),
-                        ]
-                        .spacing(5)
-                        .align_y(Vertical::Center),
-                    )
-                    .padding([6, 12])
-                    .style(theme::secondary_button(palette))
-                    .on_press_maybe(
-                        (!is_busy && active.is_some()).then(|| {
+                    let dl_disabled = is_busy || active.is_none();
+                    wc_text_button(
+                        "Download",
+                        WcButtonTone::Blue,
+                        dl_disabled,
+                        (!dl_disabled).then(|| {
                             Message::StartManualRemoteInstall(
                                 remote.provider.clone(),
                                 remote.external_id.clone(),
                             )
                         }),
+                        [6, 12],
+                        12,
                     )
-                    .into()
                 } else {
-                    button(text("Install").size(12))
-                        .padding([6, 14])
-                        .style(theme::primary_glow_button(palette))
-                        .on_press_maybe(
-                            (!is_busy && active.is_some())
-                                .then(|| Message::InstallRemoteAddon(remote.clone())),
-                        )
-                        .into()
+                    let inst_disabled = is_busy || active.is_none();
+                    wc_text_button(
+                        "Install",
+                        WcButtonTone::Blue,
+                        inst_disabled,
+                        (!inst_disabled).then(|| Message::InstallRemoteAddon(remote.clone())),
+                        [6, 14],
+                        12,
+                    )
                 };
 
                 let action_col = row![
-                    button(text("Preview").size(12))
-                        .padding([6, 10])
-                        .style(theme::secondary_button(palette))
-                        .on_press(Message::OpenRemoteDetail(remote.clone())),
+                    wc_text_button(
+                        "Preview",
+                        WcButtonTone::Slate,
+                        false,
+                        Some(Message::OpenRemoteDetail(remote.clone())),
+                        [6, 10],
+                        12,
+                    ),
                     install_btn,
                 ]
                 .spacing(6)
@@ -3437,7 +3410,7 @@ impl App {
                             row![
                                 icon,
                                 column![
-                                    text(&remote.name).size(15).color(palette.text_primary),
+                                    text(&remote.name).size(15).color(theme::TEXT_WHITE),
                                     text(subline).size(11).color(palette.text_muted),
                                     text(remote.summary.as_deref().unwrap_or(""))
                                         .size(11)
@@ -3466,22 +3439,26 @@ impl App {
                 .padding([10, 12]);
                 list_col = list_col.push(ornate::wrap_ornate(
                     browse_row,
-                    OrnateKind::LiquidGlassCard,
+                    OrnateKind::WoodCard,
                     palette,
                     Length::Fill,
                 ));
             }
 
-            container(
-                column![table_header, vertical_scrollable(list_col, palette)]
-                    .spacing(6)
-                    .height(Length::Fill),
+            ornate::wrap_ornate_sized(
+                container(
+                    column![table_header, vertical_scrollable(list_col, palette)]
+                        .spacing(6)
+                        .height(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(10),
+                OrnateKind::StonePanel,
+                palette,
+                Length::Fill,
+                Length::Fill,
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(10)
-            .style(theme::card_box(palette))
-            .into()
         };
 
         column![search_bar, results_elem]
@@ -3503,17 +3480,21 @@ impl App {
             );
         }
 
-        let header = container(
-            row![
-                text("Activity Log").size(22).color(palette.text_primary),
-                space().width(Length::Fill),
-                filter_row,
-            ]
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding(14)
-        .style(theme::card_box(palette));
+        let header = ornate::wrap_ornate(
+            container(
+                row![
+                    text("Activity Log").size(22).color(palette.text_primary),
+                    space().width(Length::Fill),
+                    filter_row,
+                ]
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding(14),
+            OrnateKind::WoodBar,
+            palette,
+            Length::Fill,
+        );
 
         let filtered: Vec<&AddonActivity> = self
             .activities
@@ -3522,17 +3503,21 @@ impl App {
             .collect();
 
         let body: Element<'_, Message> = if filtered.is_empty() {
-            container(
-                text("No activity recorded yet.")
-                    .size(14)
-                    .color(palette.text_muted),
+            ornate::wrap_ornate_sized(
+                container(
+                    text("No activity recorded yet.")
+                        .size(14)
+                        .color(palette.text_muted),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+                OrnateKind::StonePanel,
+                palette,
+                Length::Fill,
+                Length::Fill,
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(theme::card_box(palette))
-            .into()
         } else {
             let mut col = column![].spacing(6).width(Length::Fill);
             for act in filtered {
@@ -3564,19 +3549,23 @@ impl App {
                 .spacing(10)
                 .align_y(Vertical::Center);
 
-                col = col.push(
-                    container(r)
-                        .width(Length::Fill)
-                        .padding(10)
-                        .style(theme::elevated_box(palette)),
-                );
+                col = col.push(ornate::wrap_ornate(
+                    container(r).width(Length::Fill).padding(10),
+                    OrnateKind::WoodBar,
+                    palette,
+                    Length::Fill,
+                ));
             }
-            container(vertical_scrollable(col, palette))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(10)
-                .style(theme::card_box(palette))
-                .into()
+            ornate::wrap_ornate_sized(
+                container(vertical_scrollable(col, palette))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(10),
+                OrnateKind::StonePanel,
+                palette,
+                Length::Fill,
+                Length::Fill,
+            )
         };
 
         column![header, body]
@@ -3603,98 +3592,107 @@ impl App {
             "GitHub Token configured (leave blank to keep current)"
         };
 
-        let api_card = container(
-            column![
-                text("Provider & App Configuration")
-                    .size(16)
-                    .color(palette.text_primary),
-                text("CurseForge, Wago Access Key (addons.wago.io / Patreon), and optional GitHub tokens are stored locally in %LOCALAPPDATA%\\WowRust\\wowrust.db. WoWInterface & GitHub Releases work without API keys.")
-                    .size(12)
-                    .color(palette.text_muted),
-                row![
-                    text_input(api_placeholder, &self.settings_api_key_input)
-                        .secure(true)
-                        .on_input(Message::SettingsApiKeyChanged)
-                        .padding(9)
-                        .width(Length::Fill)
-                        .style(theme::dark_input(palette)),
-                    button(text("Test CurseForge").size(13))
-                        .padding([9, 14])
-                        .style(theme::secondary_button(palette))
-                        .on_press_maybe((!is_busy).then_some(Message::TestCurseForge)),
-                ]
-                .spacing(8),
-                row![
-                    text_input(wago_placeholder, &self.settings_wago_key_input)
-                        .secure(true)
-                        .on_input(Message::SettingsWagoKeyChanged)
-                        .padding(9)
-                        .width(Length::Fill)
-                        .style(theme::dark_input(palette)),
-                    button(text("Test Wago").size(13))
-                        .padding([9, 14])
-                        .style(theme::secondary_button(palette))
-                        .on_press_maybe((!is_busy).then_some(Message::TestWago)),
-                ]
-                .spacing(8),
-                text_input(gh_placeholder, &self.settings_github_token_input)
-                    .secure(true)
-                    .on_input(Message::SettingsGithubTokenChanged)
-                    .padding(9)
-                    .width(Length::Fill)
-                    .style(theme::dark_input(palette)),
-                row![
-                    column![
-                        text("World of Warcraft Base Folder").size(12).color(palette.text_muted),
-                        text_input(r"C:\Program Files (x86)\World of Warcraft", &self.settings_wow_path_input)
-                            .on_input(Message::SettingsWowPathChanged)
-                            .padding(8)
+        let api_card = ornate::wrap_ornate(
+            container(
+                column![
+                    text("Provider & App Configuration")
+                        .size(16)
+                        .color(palette.text_primary),
+                    text("CurseForge, Wago Access Key (addons.wago.io / Patreon), and optional GitHub tokens are stored locally in %LOCALAPPDATA%\\WowRust\\wowrust.db. WoWInterface & GitHub Releases work without API keys.")
+                        .size(12)
+                        .color(palette.text_muted),
+                    row![
+                        text_input(api_placeholder, &self.settings_api_key_input)
+                            .secure(true)
+                            .on_input(Message::SettingsApiKeyChanged)
+                            .padding(9)
+                            .width(Length::Fill)
                             .style(theme::dark_input(palette)),
+                        wc_text_button(
+                            "Test CurseForge",
+                            WcButtonTone::Iron,
+                            is_busy,
+                            (!is_busy).then_some(Message::TestCurseForge),
+                            [9, 14],
+                            13,
+                        ),
                     ]
-                    .spacing(4)
-                    .width(Length::FillPortion(3)),
-                    column![
-                        text("Default Channel").size(12).color(palette.text_muted),
-                        pick_list(
-                            ReleaseChannel::ALL.as_slice(),
-                            Some(self.settings_channel_input),
-                            Message::SettingsDefaultChannelChanged,
-                        )
-                        .padding([8, 10])
-                        .style(theme::dark_pick_list(palette)),
+                    .spacing(8),
+                    row![
+                        text_input(wago_placeholder, &self.settings_wago_key_input)
+                            .secure(true)
+                            .on_input(Message::SettingsWagoKeyChanged)
+                            .padding(9)
+                            .width(Length::Fill)
+                            .style(theme::dark_input(palette)),
+                        wc_text_button(
+                            "Test Wago",
+                            WcButtonTone::Iron,
+                            is_busy,
+                            (!is_busy).then_some(Message::TestWago),
+                            [9, 14],
+                            13,
+                        ),
                     ]
-                    .spacing(4)
-                    .width(Length::FillPortion(1)),
+                    .spacing(8),
+                    text_input(gh_placeholder, &self.settings_github_token_input)
+                        .secure(true)
+                        .on_input(Message::SettingsGithubTokenChanged)
+                        .padding(9)
+                        .width(Length::Fill)
+                        .style(theme::dark_input(palette)),
+                    row![
+                        column![
+                            text("World of Warcraft Base Folder").size(12).color(palette.text_muted),
+                            text_input(r"C:\Program Files (x86)\World of Warcraft", &self.settings_wow_path_input)
+                                .on_input(Message::SettingsWowPathChanged)
+                                .padding(8)
+                                .style(theme::dark_input(palette)),
+                        ]
+                        .spacing(4)
+                        .width(Length::FillPortion(3)),
+                        column![
+                            text("Default Channel").size(12).color(palette.text_muted),
+                            pick_list(
+                                ReleaseChannel::ALL.as_slice(),
+                                Some(self.settings_channel_input),
+                                Message::SettingsDefaultChannelChanged,
+                            )
+                            .padding([8, 10])
+                            .style(theme::dark_pick_list(palette)),
+                        ]
+                        .spacing(4)
+                        .width(Length::FillPortion(1)),
+                    ]
+                    .spacing(10),
+                    row![
+                        checkbox(self.settings.close_to_tray)
+                            .label("Minimize to system tray instead of closing when clicking X")
+                            .on_toggle(Message::SettingsCloseToTrayToggled)
+                            .size(16),
+                    ]
+                    .align_y(Vertical::Center),
+                    row![wc_text_button(
+                        "Save Settings",
+                        WcButtonTone::Blue,
+                        false,
+                        Some(Message::SaveSettings),
+                        [9, 16],
+                        13,
+                    )],
                 ]
                 .spacing(10),
-                row![
-                    checkbox(self.settings.close_to_tray)
-                        .label("Minimize to system tray instead of closing when clicking X")
-                        .on_toggle(Message::SettingsCloseToTrayToggled)
-                        .size(16),
-                    space().width(18),
-                    checkbox(self.settings.show_background_art)
-                        .label("Show atmospheric expansion background art")
-                        .on_toggle(Message::SettingsShowBgArtToggled)
-                        .size(16),
-                ]
-                .align_y(Vertical::Center),
-                row![
-                    button(text("Save Settings").size(13))
-                        .padding([9, 16])
-                        .style(theme::primary_glow_button(palette))
-                        .on_press(Message::SaveSettings),
-                ],
-            ]
-            .spacing(10),
-        )
-        .width(Length::Fill)
-        .padding(16)
-        .style(theme::card_box(palette));
+            )
+            .width(Length::Fill)
+            .padding(16),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
+        );
 
         let mut installs_col = column![].spacing(6);
         for inst in &self.installations {
-            installs_col = installs_col.push(
+            installs_col = installs_col.push(ornate::wrap_ornate(
                 container(
                     row![
                         image(self.client_icon_handle(inst)).width(26).height(26),
@@ -3724,9 +3722,11 @@ impl App {
                     .align_y(Vertical::Center),
                 )
                 .width(Length::Fill)
-                .padding(10)
-                .style(theme::elevated_box(palette)),
-            );
+                .padding(10),
+                OrnateKind::WoodBar,
+                palette,
+                Length::Fill,
+            ));
         }
 
         let update_checking = matches!(
@@ -3807,100 +3807,103 @@ impl App {
             .into(),
         };
 
-        let mut app_update_actions = row![
-            button(
-                row![
-                    icons::icon(Icon::Refresh, 14.0, palette.text_primary),
-                    text(if update_checking {
-                        "Checking..."
-                    } else {
-                        "Check for Updates"
-                    })
-                    .size(13),
-                ]
-                .spacing(6)
-                .align_y(Vertical::Center),
-            )
-            .padding([8, 14])
-            .style(theme::secondary_button(palette))
-            .on_press_maybe((!update_checking).then_some(Message::CheckAppUpdateClicked)),
-        ]
+        let mut app_update_actions = row![wc_text_button(
+            if update_checking {
+                "Checking..."
+            } else {
+                "Check for Updates"
+            },
+            WcButtonTone::Bronze,
+            update_checking,
+            (!update_checking).then_some(Message::CheckAppUpdateClicked),
+            [8, 14],
+            13,
+        )]
         .spacing(8)
         .align_y(Vertical::Center);
 
         if let AppUpdateState::Ready(ref pending) = self.app_update_state {
-            app_update_actions = app_update_actions.push(ornate_action_button(
+            app_update_actions = app_update_actions.push(wc_hero_button(
                 format!("Restart & Install v{}", pending.version),
-                Icon::Download,
+                WcButtonTone::Blue,
                 false,
                 Some(Message::RestartToApplyAppUpdate),
                 [8, 14],
                 13,
-                palette,
             ));
         }
 
-        app_update_actions = app_update_actions.push(
-            button(text("View Releases").size(12))
-                .padding([8, 12])
-                .style(theme::secondary_button(palette))
-                .on_press(Message::OpenExternalUrl(
-                    updater::RELEASES_PAGE_URL.to_string(),
-                )),
+        app_update_actions = app_update_actions.push(wc_text_button(
+            "View Releases",
+            WcButtonTone::Brass,
+            false,
+            Some(Message::OpenExternalUrl(
+                updater::RELEASES_PAGE_URL.to_string(),
+            )),
+            [8, 12],
+            12,
+        ));
+
+        let app_update_card = ornate::wrap_ornate(
+            container(
+                column![
+                    row![
+                        text("Application Updates")
+                            .size(16)
+                            .color(palette.text_primary),
+                        container(text(format!("v{}", updater::CURRENT_VERSION)).size(11))
+                            .padding([2, 8])
+                            .style(theme::badge_style(palette.trim)),
+                    ]
+                    .spacing(10)
+                    .align_y(Vertical::Center),
+                    update_status_line,
+                    app_update_actions,
+                ]
+                .spacing(10),
+            )
+            .width(Length::Fill)
+            .padding(16),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
         );
 
-        let app_update_card = container(
-            column![
-                row![
-                    text("Application Updates")
-                        .size(16)
-                        .color(palette.text_primary),
-                    container(text(format!("v{}", updater::CURRENT_VERSION)).size(11))
-                        .padding([2, 8])
-                        .style(theme::badge_style(palette.trim)),
+        let clients_card = ornate::wrap_ornate(
+            container(
+                column![
+                    row![
+                        text("Detected WoW Installations")
+                            .size(16)
+                            .color(palette.text_primary),
+                        space().width(Length::Fill),
+                        wc_text_button(
+                            "Re-Detect Clients",
+                            WcButtonTone::Bronze,
+                            is_busy,
+                            (!is_busy).then_some(Message::DetectClientsClicked),
+                            [7, 12],
+                            12,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                    text(format!(
+                        "App Data Folder: {}",
+                        self.paths.data_dir.display()
+                    ))
+                    .size(11)
+                    .color(palette.text_muted),
+                    installs_col,
                 ]
-                .spacing(10)
-                .align_y(Vertical::Center),
-                update_status_line,
-                app_update_actions,
-            ]
-            .spacing(10),
-        )
-        .width(Length::Fill)
-        .padding(16)
-        .style(theme::card_box(palette));
-
-        let clients_card = container(
-            column![
-                row![
-                    text("Detected WoW Installations")
-                        .size(16)
-                        .color(palette.text_primary),
-                    space().width(Length::Fill),
-                    button(text("Re-Detect Clients").size(12))
-                        .padding([7, 12])
-                        .style(theme::secondary_button(palette))
-                        .on_press_maybe((!is_busy).then_some(Message::DetectClientsClicked)),
-                    button(text("Create Safe Test Sandbox").size(12))
-                        .padding([7, 12])
-                        .style(theme::primary_glow_button(palette))
-                        .on_press_maybe((!is_busy).then_some(Message::CreateSandboxClicked)),
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
-                text(format!(
-                    "App Data Folder: {}",
-                    self.paths.data_dir.display()
-                ))
-                .size(11)
-                .color(palette.text_muted),
-                installs_col,
-            ]
-            .spacing(10),
-        )
-        .width(Length::Fill)
-        .padding(16)
-        .style(theme::card_box(palette));
+                .spacing(10),
+            )
+            .width(Length::Fill)
+            .padding(16),
+            OrnateKind::StonePanel,
+            palette,
+            Length::Fill,
+        );
 
         column![
             text("Settings").size(24).color(palette.text_primary),
@@ -3917,40 +3920,43 @@ impl App {
     }
 }
 
-fn ornate_action_button<'a>(
+fn wc_hero_button<'a>(
     label: impl Into<String>,
-    icon_kind: Icon,
+    tone: WcButtonTone,
     disabled: bool,
     on_press: Option<Message>,
     padding: [u16; 2],
     text_size: u32,
-    palette: ThemePalette,
 ) -> Element<'a, Message> {
-    let icon_color = if disabled {
-        iced::Color {
-            a: 0.55,
-            ..palette.text_primary
-        }
-    } else {
-        palette.text_primary
-    };
-    let btn = button(
-        row![
-            icons::icon(icon_kind, (text_size + 1) as f32, icon_color),
-            text(label.into()).size(text_size),
-        ]
-        .spacing(6)
-        .align_y(Vertical::Center),
+    ornate::wc_button(
+        text(label.into())
+            .size(text_size)
+            .wrapping(text::Wrapping::None),
+        tone,
+        disabled,
+        true,
+        padding,
+        on_press,
     )
-    .padding(padding)
-    .style(theme::transparent_hover_button(palette))
-    .on_press_maybe(on_press);
+}
 
-    ornate::wrap_ornate(
-        btn,
-        OrnateKind::OrnateButton { disabled },
-        palette,
-        Length::Shrink,
+fn wc_text_button<'a>(
+    label: impl Into<String>,
+    tone: WcButtonTone,
+    disabled: bool,
+    on_press: Option<Message>,
+    padding: [u16; 2],
+    text_size: u32,
+) -> Element<'a, Message> {
+    ornate::wc_button(
+        text(label.into())
+            .size(text_size)
+            .wrapping(text::Wrapping::None),
+        tone,
+        disabled,
+        false,
+        padding,
+        on_press,
     )
 }
 
@@ -3982,11 +3988,11 @@ fn resource_row<'a>(
     .into()
 }
 
-fn provider_badge_color(pkind: ProviderKind, palette: ThemePalette) -> iced::Color {
+fn provider_badge_color(pkind: ProviderKind, _palette: ThemePalette) -> iced::Color {
     match pkind {
         ProviderKind::CurseForge => theme::ACCENT_CRIMSON,
         ProviderKind::Wago => theme::ACCENT_GOLD,
-        ProviderKind::WoWInterface => palette.accent,
+        ProviderKind::WoWInterface => theme::ACCENT_AZURE,
         ProviderKind::GitHub => theme::ACCENT_EMERALD,
     }
 }
@@ -3995,25 +4001,20 @@ fn ignore_action_button<'a>(
     addon: &InstalledAddon,
     padding: [u16; 2],
     text_size: u32,
-    palette: ThemePalette,
 ) -> Element<'a, Message> {
-    let (icon_kind, label) = if addon.is_ignored {
-        (Icon::Eye, "Unignore")
+    let label = if addon.is_ignored {
+        "Unignore"
     } else {
-        (Icon::EyeOff, "Ignore")
+        "Ignore"
     };
-    button(
-        row![
-            icons::icon(icon_kind, (text_size + 1) as f32, palette.text_primary),
-            text(label).size(text_size),
-        ]
-        .spacing(5)
-        .align_y(Vertical::Center),
+    wc_text_button(
+        label,
+        WcButtonTone::Slate,
+        false,
+        Some(Message::ToggleIgnoreAddon(addon.clone())),
+        padding,
+        text_size,
     )
-    .padding(padding)
-    .style(theme::secondary_button(palette))
-    .on_press(Message::ToggleIgnoreAddon(addon.clone()))
-    .into()
 }
 
 fn remove_action_button<'a>(
@@ -4021,19 +4022,14 @@ fn remove_action_button<'a>(
     padding: [u16; 2],
     text_size: u32,
 ) -> Element<'a, Message> {
-    let tint = iced::Color::from_rgb(0.988, 0.647, 0.647);
-    button(
-        row![
-            icons::icon(Icon::Trash, (text_size + 1) as f32, tint),
-            text("Remove").size(text_size),
-        ]
-        .spacing(5)
-        .align_y(Vertical::Center),
+    wc_text_button(
+        "Remove",
+        WcButtonTone::Crimson,
+        false,
+        Some(Message::RequestUninstall(addon_id)),
+        padding,
+        text_size,
     )
-    .padding(padding)
-    .style(theme::danger_button)
-    .on_press(Message::RequestUninstall(addon_id))
-    .into()
 }
 
 fn confirm_remove_button<'a>(
@@ -4043,19 +4039,14 @@ fn confirm_remove_button<'a>(
     padding: [u16; 2],
     text_size: u32,
 ) -> Element<'a, Message> {
-    let tint = iced::Color::from_rgb(0.988, 0.647, 0.647);
-    button(
-        row![
-            icons::icon(Icon::Trash, (text_size + 1) as f32, tint),
-            text(label).size(text_size),
-        ]
-        .spacing(5)
-        .align_y(Vertical::Center),
+    wc_text_button(
+        label,
+        WcButtonTone::Crimson,
+        is_busy,
+        (!is_busy).then(|| Message::ConfirmUninstall(addon.clone())),
+        padding,
+        text_size,
     )
-    .padding(padding)
-    .style(theme::danger_button)
-    .on_press_maybe((!is_busy).then(|| Message::ConfirmUninstall(addon.clone())))
-    .into()
 }
 
 fn render_status_badge<'a>(
@@ -4066,7 +4057,7 @@ fn render_status_badge<'a>(
     let (status_label, status_color, badge_icon, warm_glow) =
         addon_status_appearance(addon, transfer_stage, palette);
     let inner = row![
-        icons::icon(badge_icon, 12.0, status_color),
+        icons::icon(badge_icon, 12.0, theme::badge_text_color(status_color)),
         text(status_label)
             .size(11)
             .wrapping(text::Wrapping::None),
@@ -4081,7 +4072,7 @@ fn render_status_badge<'a>(
     {
         button(inner)
             .padding([3, 9])
-            .style(theme::secondary_button(palette))
+            .style(theme::manual_update_badge_button(status_color))
             .on_press(Message::StartManualUpdate(addon.clone()))
             .into()
     } else {
@@ -4258,10 +4249,14 @@ fn render_transfer_progress_with_cancel<'a>(
         let cancel_key = k.to_string();
         return row![
             render_transfer_progress(stage, (width - 54.0).max(95.0), palette),
-            button(text("Cancel").size(10))
-                .padding([4, 7])
-                .style(theme::secondary_button(palette))
-                .on_press(Message::CancelManualTransfer(cancel_key)),
+            wc_text_button(
+                "Cancel",
+                WcButtonTone::Slate,
+                false,
+                Some(Message::CancelManualTransfer(cancel_key)),
+                [4, 7],
+                10,
+            ),
         ]
         .spacing(4)
         .align_y(Vertical::Center)

@@ -7,7 +7,8 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 ## Highlights
 
 - **Native Rust + Iced 0.14 GPU UI** (`wgpu` with automatic `tiny-skia` software fallback)
-- **Dynamic Per-Expansion Liquid Glass Themes** — automatically adapts colors, ornate frames, and bundled full-bleed backdrop art to the active client (`Midnight`, `WoW: Forever`, `Classic` / `Classic Era`)
+- **Warcraft III & Painted Stone/Wood UI** — textured dark weathered wood addon cards, forged stone framing, carved recessed-slot 9-slice Warcraft III buttons, crisp white typography, and high-contrast provider/status badges
+- **Dynamic Per-Expansion Accents** — automatically adapts trim highlights, active selection markers, and bundled full-bleed backdrop art to the active client (`Midnight`, `WoW: Forever`, `Classic` / `Classic Era` / `PTR`)
 - **Live Blizzard Client Icon Extraction** — reads native icons directly from `Wow.exe` / `WowT.exe` / `WowClassic.exe` with bundled offline PNG fallbacks
 - **Windows Tray & Taskbar Integration** — optional minimize/close-to-tray behavior plus live update-count badges on both the system tray icon and Windows taskbar button (`ITaskbarList3`)
 
@@ -15,10 +16,10 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 
 ## Screenshots
 
-### Midnight Edition — Liquid Glass Card Grid
+### Midnight Edition — Dark Weathered Wood Card Grid
 ![WowRust Midnight Edition Cards View](docs/screenshots/midnight-cards.jpg)
 
-### WoW: Forever Edition — Dynamic Aurora Theme
+### WoW: Forever Edition — Emerald Expansion Theme
 ![WowRust Forever Edition Cards View](docs/screenshots/forever-cards.jpg)
 
 ### Compact Rows Layout Toggle
@@ -29,13 +30,15 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 ## Features
 
 - **Automatic Update Checks on Launch** with updatable addons automatically prioritized at the top of your list
-- **Cards & Rows Layouts** — switch between a 2-column Liquid Glass card grid and a compact row list with instant search & status filters (`All`, `Updates`, `Up to Date`, `Unmatched`, `Ignored`)
+- **Cards & Rows Layouts** — switch between a 2-column weathered wood card grid and a compact row list with instant search & status filters (`All`, `Updates`, `Up to Date`, `Unmatched`, `Ignored`)
+- **Warcraft III Blue Update Actions & Slotted Buttons** — consistent Warcraft III Blue primary actions (`UPDATE ALL`, `Update`, `Download`) alongside role-coded metallic buttons seated in carved slots
 - **Inline Download Progress** directly on each addon card, row, or search result (`Queued` → `Downloading` → `Installing`)
+- **On-Demand Manual Download Watcher** — when a CurseForge addon blocks third-party API distribution, clicking `Download` opens its direct file page and automatically watches your Downloads folder to extract and install the zip as soon as your browser finishes saving it
 - **Addon Details View** with full Description, Changelog, and CurseForge/Wago Screenshot Previews
 - **Per-Addon Controls** — switch release channels (`Release`, `Beta`, `Alpha`), ignore/unignore addons, or uninstall cleanly
 - **Safe Extraction** — Zip-Slip path validation and clean in-place folder replacement (without cluttering disk with redundant addon backups, preserving your WoW `WTF` settings)
 - **Built-in App Auto-Updater** — checks GitHub Releases automatically on launch, downloads verified installers in the background with a one-click restart badge, auto-applies staged updates on the next launch, and cleans up temporary update files without touching your configuration (`wowrust.db`)
-- **Client Detection & Safe Sandbox** — auto-detects Retail, Classic, Classic Era, PTR, Beta, and WoW Forever via `.build.info`, or spin up an isolated local sandbox in `%LOCALAPPDATA%\WowRust` for risk-free testing
+- **Automatic Client Detection** — auto-detects Retail, Classic, Classic Era, PTR, Beta, and WoW Forever installations via `.build.info`
 
 ---
 
@@ -106,7 +109,7 @@ Before tagging a release:
 2. Commit your changes, then create and push the tag:
 
 ```powershell
-git tag v0.6.0
+git tag v0.7.0
 git push origin main --tags
 ```
 
