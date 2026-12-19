@@ -1,8 +1,8 @@
 [Setup]
 AppId={{B4E7A2D1-9C4F-4E8A-B612-7E5A9C1D4F01}
 AppName=WowRust
-AppVersion=0.7.0
-AppVerName=WowRust 0.7.0
+AppVersion=0.9.0
+AppVerName=WowRust 0.9.0
 AppPublisher=WowRust
 ; Per-user only, so silent auto-updates do not show a UAC prompt.
 ; Do not add PrivilegesRequiredOverridesAllowed.
@@ -15,7 +15,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 OutputDir=dist
-OutputBaseFilename=WowRust-Setup-0.7.0
+OutputBaseFilename=WowRust-Setup-0.9.0
 SetupIconFile=..\assets\wowrust.ico
 UninstallDisplayIcon={app}\WowRust.exe
 Compression=lzma2/max
