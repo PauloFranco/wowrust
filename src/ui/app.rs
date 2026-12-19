@@ -144,13 +144,15 @@ pub enum BrowseProvider {
     CurseForge,
     Wago,
     WoWInterface,
+    TukUi,
 }
 
 impl BrowseProvider {
-    pub(crate) const ALL: [BrowseProvider; 3] = [
+    pub(crate) const ALL: [BrowseProvider; 4] = [
         BrowseProvider::CurseForge,
         BrowseProvider::Wago,
         BrowseProvider::WoWInterface,
+        BrowseProvider::TukUi,
     ];
 
     fn as_str(self) -> &'static str {
@@ -158,6 +160,7 @@ impl BrowseProvider {
             Self::CurseForge => "curseforge",
             Self::Wago => "wago",
             Self::WoWInterface => "wowinterface",
+            Self::TukUi => "tukui",
         }
     }
 }
@@ -168,6 +171,7 @@ impl std::fmt::Display for BrowseProvider {
             Self::CurseForge => f.write_str("CurseForge"),
             Self::Wago => f.write_str("Wago"),
             Self::WoWInterface => f.write_str("WoWInterface"),
+            Self::TukUi => f.write_str("TukUI"),
         }
     }
 }
@@ -797,6 +801,7 @@ impl App {
                 if page == Page::Browse
                     && !self.browse_searched
                     && (self.browse_provider == BrowseProvider::WoWInterface
+                        || self.browse_provider == BrowseProvider::TukUi
                         || (self.browse_provider == BrowseProvider::CurseForge
                             && !self.settings.curseforge_api_key.trim().is_empty())
                         || (self.browse_provider == BrowseProvider::Wago

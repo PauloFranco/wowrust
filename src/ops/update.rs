@@ -12,9 +12,18 @@ use crate::ops::{
 use crate::paths::AppPaths;
 use crate::providers::curseforge::CurseForgeClient;
 use crate::providers::github::GitHubClient;
+use crate::providers::tukui::TukUiClient;
 use crate::providers::wago::{self, WagoClient};
 use crate::providers::wowinterface::{WoWInterfaceClient, WowiListEntry};
-use crate::providers::{ReleaseChannel, RemoteAddon, RemoteFile};
+use crate::providers::{ProviderError, ReleaseChannel, RemoteAddon, RemoteFile};
+
+fn surface_rate_limit(err: ProviderError) -> Result<(), String> {
+    if err.is_rate_limited() {
+        Err(err.to_string())
+    } else {
+        Ok(())
+    }
+}
 
 fn save_checked_addon(
     db: &Database,
@@ -189,7 +198,13 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
                     )
                 });
             let remote = if needs_detail {
-                client.get_addon(ext_id).await.unwrap_or(list_remote)
+                match client.get_addon(ext_id).await {
+                    Ok(detail) => detail,
+                    Err(err) => {
+                        surface_rate_limit(err)?;
+                        list_remote
+                    }
+                }
             } else {
                 list_remote
             };
@@ -246,14 +261,50 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
                 continue;
             };
             let channel = ReleaseChannel::from_str_lossy(&addon.release_channel);
-            if let Ok((remote, _, _)) = client
+            match client
                 .get_addon_with_detail(ext_id, &installation.flavor, channel)
                 .await
             {
-                let candidate = remote.latest_files.first();
-                if save_checked_addon(&db, installation_id, addon, &remote, candidate, &now)? {
-                    updates += 1;
+                Ok((remote, _, _)) => {
+                    let candidate = remote.latest_files.first();
+                    if save_checked_addon(&db, installation_id, addon, &remote, candidate, &now)? {
+                        updates += 1;
+                    }
                 }
+                Err(err) => surface_rate_limit(err)?,
+            }
+        }
+    }
+
+    let tukui_tracked: Vec<&InstalledAddon> =
+        tracked.iter().filter(|a| a.provider == "tukui").collect();
+    if !tukui_tracked.is_empty() {
+        let client = TukUiClient::new().map_err(|e| e.to_string())?;
+        let catalog = client.list_addons().await.map_err(|e| e.to_string())?;
+        let by_id: HashMap<String, RemoteAddon> = catalog
+            .into_iter()
+            .map(|r| (r.external_id.clone(), r))
+            .collect();
+        for addon in tukui_tracked {
+            let Some(ref ext_id) = addon.external_id else {
+                continue;
+            };
+            let slug = crate::providers::tukui::normalize_tukui_slug(ext_id)
+                .unwrap_or_else(|_| ext_id.to_ascii_lowercase());
+            let remote = if let Some(found) = by_id.get(&slug) {
+                found.clone()
+            } else {
+                match client.get_addon(&slug).await {
+                    Ok(remote) => remote,
+                    Err(err) => {
+                        surface_rate_limit(err)?;
+                        continue;
+                    }
+                }
+            };
+            let candidate = remote.latest_files.first();
+            if save_checked_addon(&db, installation_id, addon, &remote, candidate, &now)? {
+                updates += 1;
             }
         }
     }

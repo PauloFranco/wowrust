@@ -415,6 +415,7 @@ mod tests {
             game_version_type_ids: vts,
             modules: Vec::new(),
             is_available: true,
+            required_dependencies: Vec::new(),
         }
     }
 

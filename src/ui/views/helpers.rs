@@ -138,6 +138,7 @@ pub fn provider_badge_color(pkind: ProviderKind, _palette: ThemePalette) -> iced
         ProviderKind::Wago => theme::ACCENT_GOLD,
         ProviderKind::WoWInterface => theme::ACCENT_AZURE,
         ProviderKind::GitHub => theme::ACCENT_EMERALD,
+        ProviderKind::TukUi => iced::Color::from_rgb8(0x14, 0xB8, 0xA6),
     }
 }
 

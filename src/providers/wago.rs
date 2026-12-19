@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::providers::curseforge::html_to_plain_text;
 use crate::providers::{
-    AddonScreenshot, ProviderError, ReleaseChannel, RemoteAddon, RemoteFile, check_http_response,
-    deserialize_null_default, download_file_with_progress, parse_json_response,
+    AddonScreenshot, ProviderError, ProviderKind, ReleaseChannel, RemoteAddon, RemoteFile,
+    deserialize_null_default, download_file_with_progress, parse_json_response, send_checked,
 };
 
 pub const WAGO_API_BASE_URL: &str = "https://addons.wago.io/api/external";
@@ -65,6 +65,14 @@ impl WagoClient {
         req.bearer_auth(key).header("Accept", "application/json")
     }
 
+    async fn send(
+        &self,
+        context: impl Into<String>,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, ProviderError> {
+        send_checked(ProviderKind::Wago, context, request).await
+    }
+
     /// Tests connectivity and key validity using the popular addons endpoint.
     pub async fn test_connection(&self) -> Result<usize, ProviderError> {
         let key = self.ensure_api_key()?;
@@ -75,11 +83,7 @@ impl WagoClient {
                 .timeout(API_REQUEST_TIMEOUT),
             key,
         );
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("testing Wago API key", e))?;
-        let resp = check_http_response(resp).await?;
+        let resp = self.send("testing Wago API key", req).await?;
         let parsed: WagoSearchResponse = parse_json_response(resp, "Wago popular addons").await?;
         Ok(parsed.data.len())
     }
@@ -119,11 +123,7 @@ impl WagoClient {
             )
         };
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("searching Wago addons", e))?;
-        let resp = check_http_response(resp).await?;
+        let resp = self.send("searching Wago addons", req).await?;
         let parsed: WagoSearchResponse = parse_json_response(resp, "Wago search").await?;
 
         let mut results: Vec<RemoteAddon> = parsed
@@ -172,11 +172,7 @@ impl WagoClient {
                 .timeout(API_REQUEST_TIMEOUT),
             key,
         );
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("matching Wago addons", e))?;
-        let resp = check_http_response(resp).await?;
+        let resp = self.send("matching Wago addons", req).await?;
         let parsed: WagoScanResponse = parse_json_response(resp, "Wago _match").await?;
         Ok(parsed
             .addons
@@ -207,11 +203,7 @@ impl WagoClient {
                 .timeout(API_REQUEST_TIMEOUT),
             key,
         );
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("fetching Wago recent releases", e))?;
-        let resp = check_http_response(resp).await?;
+        let resp = self.send("fetching Wago recent releases", req).await?;
         let parsed: WagoRecentsResponse = parse_json_response(resp, "Wago _recents").await?;
         Ok(parsed.addons)
     }
@@ -241,11 +233,7 @@ impl WagoClient {
                     .timeout(API_REQUEST_TIMEOUT),
                 key,
             );
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| ProviderError::from_reqwest("fetching Wago addon details", e))?;
-            let resp = check_http_response(resp).await?;
+            let resp = self.send("fetching Wago addon details", req).await?;
             parse_json_response::<WagoAddonDetail>(resp, "Wago addon detail").await
         };
 
@@ -310,6 +298,7 @@ impl WagoClient {
             dest_path,
             DOWNLOAD_TIMEOUT,
             None,
+            ProviderKind::Wago,
             on_progress,
         )
         .await
@@ -568,6 +557,7 @@ fn release_to_remote_file(
         game_version_type_ids: Vec::new(),
         modules: Vec::new(),
         is_available: true,
+        required_dependencies: Vec::new(),
     }
 }
 

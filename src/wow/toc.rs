@@ -191,7 +191,7 @@ pub fn parse_toc_str(file_name: impl Into<String>, content: &str) -> TocMetadata
                         meta.interface = Some(val.to_string());
                         meta.interface_versions = split_csv(val);
                     }
-                    "dependencies" | "requireddeps" | "dep" => {
+                    "dependencies" | "dependency" | "requireddeps" | "requireddep" | "dep" => {
                         for dep in split_csv(val) {
                             if !meta.dependencies.contains(&dep) {
                                 meta.dependencies.push(dep);
@@ -355,5 +355,22 @@ core.lua\r\n";
         assert_eq!(meta.wowi_id.as_deref(), Some("26888"));
         assert_eq!(meta.github_repo.as_deref(), Some("fitzforge/polestar"));
         assert_eq!(meta.files, vec!["Libs/Manifest.xml", "core.lua"]);
+    }
+
+    #[test]
+    fn parses_required_deps_headers() {
+        let toc_content = "\
+## Interface: 120000\n\
+## Dependencies: Ace3, LibStub\n\
+## RequiredDeps: Details\n\
+## RequiredDep: WeakAuras\n\
+## OptionalDeps: BugSack\n\
+core.lua\n";
+        let meta = parse_toc_str("Pack.toc", toc_content);
+        assert_eq!(
+            meta.dependencies,
+            vec!["Ace3", "LibStub", "Details", "WeakAuras"]
+        );
+        assert_eq!(meta.optional_deps, vec!["BugSack"]);
     }
 }

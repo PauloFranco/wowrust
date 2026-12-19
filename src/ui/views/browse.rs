@@ -56,7 +56,7 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
                 header_row,
                 row![
                     text_input(
-                        "Search CurseForge, Wago, or WoWInterface addons (e.g. HandyNotes, Details, Plumber)...",
+                        "Search CurseForge, Wago, WoWInterface, or TukUI addons (e.g. HandyNotes, Details, ElvUI)...",
                         &app.browse_query
                     )
                     .on_input(Message::BrowseQueryChanged)
@@ -119,7 +119,7 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
                 text(if app.browse_searched {
                     "No addons found. Try a different search term, switch provider, or check Settings."
                 } else {
-                    "Search CurseForge, Wago, or WoWInterface — or paste a GitHub repo URL to install addons."
+                    "Search CurseForge, Wago, WoWInterface, or TukUI — or paste a GitHub repo URL to install addons."
                 })
                 .size(14)
                 .color(palette.text_muted),
