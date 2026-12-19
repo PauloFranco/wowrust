@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify tag matches Cargo.toml & wowrust.iss versions
         if: startsWith(github.ref, 'refs/tags/v')
@@ -194,15 +196,100 @@ jobs:
             artifacts/publish/WowRust.exe
             artifacts/publish/SHA256SUMS.txt
 
+      - name: Generate release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ steps.signpath.outputs.enabled }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $tagVersion = $tag.TrimStart('v')
+          $repo = "${{ github.repository }}"
+          $sha = "${{ github.sha }}"
+
+          $changelogText = ""
+          if (Test-Path CHANGELOG.md) {
+            $lines = Get-Content CHANGELOG.md
+            $inSection = $false
+            $sectionLines = New-Object System.Collections.Generic.List[string]
+            $headerPattern = "^##\s+\[$([regex]::Escape($tagVersion))\]"
+            foreach ($line in $lines) {
+              if (-not $inSection) {
+                if ($line -match $headerPattern) {
+                  $inSection = $true
+                }
+              } else {
+                if ($line -match '^##\s+' -or $line -match '^\[[^\]]+\]:\s+https?://') {
+                  break
+                }
+                $sectionLines.Add($line)
+              }
+            }
+            $changelogText = ($sectionLines -join "`n").Trim()
+          }
+
+          $tags = @(git tag --list "v*" --sort=-v:refname)
+          $tagIndex = [Array]::IndexOf($tags, $tag)
+          $prevTag = if ($tagIndex -ge 0 -and ($tagIndex + 1) -lt $tags.Count) {
+            $tags[$tagIndex + 1]
+          } else {
+            $null
+          }
+
+          if ([string]::IsNullOrWhiteSpace($changelogText)) {
+            $range = if ($prevTag) { "$prevTag..$tag" } else { $tag }
+            $commits = @(git log $range --no-merges --pretty=format:"- %s")
+            if ($commits.Count -gt 0) {
+              $changelogText = "### Changes`n`n" + ($commits -join "`n")
+            } else {
+              $changelogText = "Release $tag."
+            }
+          }
+
+          $installer = Get-ChildItem artifacts\publish -Filter "WowRust-Setup-*.exe" | Select-Object -First 1
+          $installerName = if ($installer) { $installer.Name } else { "WowRust-Setup-$tagVersion.exe" }
+
+          $signingFooter = if ($env:SIGNPATH_ENABLED -eq "true") {
+            "Binaries in this release are Authenticode-signed via [SignPath.io](https://about.signpath.io) with a certificate by [SignPath Foundation](https://signpath.org). See our [Code signing policy](https://github.com/$repo/blob/$sha/CODE_SIGNING_POLICY.md)."
+          } else {
+            "Binaries in this release are built directly from source on GitHub-hosted Windows runners and are currently **unsigned**. Verify download integrity against ``SHA256SUMS.txt`` (see [Code signing policy](https://github.com/$repo/blob/$sha/CODE_SIGNING_POLICY.md))."
+          }
+
+          $compareLine = if ($prevTag) {
+            "**Full Changelog:** https://github.com/$repo/compare/$prevTag...$tag"
+          } else {
+            ""
+          }
+
+          $noteParts = @(
+            $changelogText,
+            "",
+            "---",
+            "",
+            "### Downloads & Installation (Windows x64)",
+            "",
+            "- **Installer (recommended):** ``$installerName`` — per-user install under ``%LOCALAPPDATA%\Programs\WowRust`` (no admin privileges or UAC prompt required; supports silent auto-updates).",
+            "- **Standalone binary:** ``WowRust.exe`` — portable release executable.",
+            "- **Checksums:** ``SHA256SUMS.txt`` — SHA-256 hashes for verifying both downloads.",
+            "",
+            $signingFooter
+          )
+          if ($compareLine) {
+            $noteParts += ""
+            $noteParts += $compareLine
+          }
+
+          ($noteParts -join "`n") | Set-Content -Path artifacts\publish\RELEASE_NOTES.md -Encoding utf8
+          Write-Host "Generated release notes:"
+          Get-Content artifacts\publish\RELEASE_NOTES.md
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          body: |
-            **[Code signing policy](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/CODE_SIGNING_POLICY.md).** Pending SignPath Foundation application; current builds are unsigned until signing is approved.
-
-            Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+          name: WowRust ${{ github.ref_name }}
+          generate_release_notes: false
+          body_path: artifacts/publish/RELEASE_NOTES.md
           files: |
             artifacts/publish/WowRust-Setup-*.exe
             artifacts/publish/WowRust.exe

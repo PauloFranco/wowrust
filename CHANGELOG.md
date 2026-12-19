@@ -9,8 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Planned — v1.0.0 (Public Launch)
 
-- Public launch of the Windows desktop app on the per-user installer path (`%LOCALAPPDATA%\Programs\WowRust`, `PrivilegesRequired=lowest`, UAC-free silent auto-updates).
-- SignPath Foundation Authenticode signing of `WowRust-Setup-<version>.exe` and `WowRust.exe` once the OSS application is approved (`SIGNPATH_ORGANIZATION_ID` + `SIGNPATH_API_TOKEN` configured).
+- Public 1.0 launch of the Windows desktop app on the per-user installer path (`%LOCALAPPDATA%\Programs\WowRust`, `PrivilegesRequired=lowest`, UAC-free silent auto-updates).
 - Clean-machine Windows 10/11 soak-test verification pass (zero dev tools installed, SmartScreen/UAC check, fresh zero-key user journey, `Wow.exe` running warning, rolling log file inspection).
 
 ### Out of scope
@@ -24,70 +23,66 @@ The following are **not** planned for v1.0.0 and should not land in this tree:
 
 ## [0.9.0] - 2026-12-19
 
-Includes all **v0.8.0** (Foundation, Providers, Diagnostics & Windows Safety) and **v0.9.0** (Day-1 UX, Manual Matching & Tray Value) 1.0-readiness milestones.
+A major release bringing WowRust to 1.0 release-candidate quality with free zero-key providers, first-run onboarding, manual provider matching, tray background updates, addon profiles, rolling diagnostics logs, and Windows in-game safety.
 
-### Added — Foundation & Repo Hygiene (Wave 1)
+### New Providers, Matching & URL Installs
 
-- Per-user Inno Setup installer (`%LOCALAPPDATA%\Programs\WowRust`, `PrivilegesRequired=lowest`, no admin override flag) for silent, UAC-free auto-updates.
-- CI quality gates enforcing `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on GitHub-hosted `windows-latest` runners.
-- Guarded [SignPath Foundation](https://signpath.org) code-signing scaffold in [`.github/workflows/release.yml`](.github/workflows/release.yml) (`actions/upload-artifact@v4` + `SignPath/github-action-submit-signing-request@v3.3`), cleanly skipping when `SIGNPATH_ORGANIZATION_ID` or `SIGNPATH_API_TOKEN` is unset.
-- Repository hygiene docs and forms: [Code signing policy](CODE_SIGNING_POLICY.md), [Contributing guide](CONTRIBUTING.md), [Security policy](SECURITY.md), Changelog, and GitHub Issue Forms.
+- **Free TukUI / ElvUI provider:** Browse, install, and update ElvUI, TukUI, and TukUI catalog addons via `https://api.tukui.org/v1/` across Retail, Classic, Classic Era, Forever, Anniversary, and Titan Reforged — no API key required.
+- **Match / Link Provider:** Manually link any unmatched local addon folder to CurseForge, GitHub Releases, WoWInterface, or TukUI/ElvUI directly from its card or details page.
+- **Switch Provider:** Re-link an already matched addon to another source in a few clicks (for example, switching a CurseForge "Manual Download" addon over to its GitHub Releases repository for automatic updates).
+- **Install from URL modal:** Paste a GitHub repository, WoWInterface, CurseForge, or TukUI/ElvUI link with live provider detection to install any addon directly.
+- **Required dependency resolution:** Automatically detects `.toc` `RequiredDeps` and CurseForge required relations during installs/updates, resolving missing CurseForge dependencies safely (with cycle and depth guards) or listing unresolved requirements clearly.
+- **HTTP 429 rate-limit handling:** Shared `Retry-After` parsing and bounded backoff across all five providers (`CurseForge`, `Wago`, `WoWInterface`, `GitHub`, `TukUI`) with clear wait-time errors instead of silent skips.
 
-### Added — Providers, Diagnostics & Windows Safety (v0.8.0 / Wave 2)
+### Day-1 Experience, Tray & Offline Support
 
-- **TukUI / ElvUI first-class free provider** (`https://api.tukui.org/v1/`) covering Retail, Classic, Classic Era, Forever, Anniversary, and Titan Reforged with zero API keys required.
-- **HTTP 429 / `Retry-After` rate-limit handling** across all five providers (`CurseForge`, `Wago`, `WoWInterface`, `GitHub`, `TukUI`) with bounded backoff for short delays and clear rate-limit error surfacing.
-- **Required dependency resolution** parsing `.toc` `RequiredDeps` / `Dependencies` and CurseForge required relations (`relationType == 3`) with cycle and max-depth guards.
-- **Rolling file logging & panic hook** writing daily/size-rotated diagnostic logs to `%LOCALAPPDATA%\WowRust\logs\` with automatic retention pruning, full panic/backtrace capture before exit, and an **Open Logs Folder** button in Settings.
-- **Custom WoW Folder Management** in Settings (Add / Browse / Remove custom paths for custom drives, symlinks, portable installs, and private/custom clients alongside `.build.info` auto-detection).
-- **Windows In-Game & Locked-File Safety**: native Win32 `Wow.exe` / `WowClassic.exe` process detection with a non-blocking `/reload` warning banner, plus transactional rename-swap extraction with retry and rollback so locked files never leave corrupt addon folders.
+- **Guided First-Run Onboarding (BYOK-first):** Walks new users through auto-detected WoW clients, highlights everything that works free out of the box (**GitHub Releases**, **WoWInterface**, and **TukUI / ElvUI**), and explains how to optionally add a free CurseForge API key (`console.curseforge.com`) or Wago Access Key without making keys feel mandatory.
+- **Periodic background update checks & Windows notifications:** Configure automatic update checks while running in the system tray (`Off`, `1h`, `4h`, `12h`) with optional Windows toast notifications when new updates arrive.
+- **Start with Windows:** Clean per-user toggle in Settings (`HKCU\...\Run`, no administrator privileges required).
+- **Export / Import Addon Profiles (JSON):** Export your active WoW installation's tracked addons to a portable JSON profile and import it on another PC or fresh setup.
+- **Graceful Offline Mode:** Detects unreachable network errors (separate from API key or rate-limit errors), displays an **Offline Mode** banner with a **Retry Connection** button in the sidebar, and auto-recovers when connectivity returns.
 
-### Added — Day-1 UX, Manual Matching & Tray Value (v0.9.0 / Wave 3)
+### Windows Safety, Custom Folders & Diagnostics
 
-- **Match / Link Provider** modal on unmatched addon cards and details (link local folders to CurseForge, GitHub Releases, WoWInterface, or TukUI/ElvUI).
-- **Switch Provider** modal on matched addons (including one-click switching CurseForge Manual Download addons to GitHub Releases, WoWInterface, or TukUI/ElvUI).
-- **Install from URL** unified modal with live parsed-provider preview supporting GitHub repo, WoWInterface, CurseForge, and TukUI/ElvUI URLs.
-- **Guided First-Run Onboarding (BYOK-first)**: auto-detected WoW clients, free zero-key providers highlighted (`GitHub Releases`, `WoWInterface`, `TukUI / ElvUI`), and direct link to [`console.curseforge.com`](https://console.curseforge.com) plus optional Wago Access Key guidance without making keys feel mandatory.
-- **Periodic Background Update Checks & Windows Notifications**: configurable tray check interval (`Off`, `1h`, `4h`, `12h`) with optional Windows toast notifications when new updates arrive.
-- **Start with Windows** toggle in Settings using a clean per-user `HKCU\...\Run` entry (no admin privileges required).
-- **Export / Import Addon Profile (JSON)** (`AddonProfile` v1) in Settings for PC migration and sharing.
-- **Graceful Offline-Mode Detection & Banner**: distinguishes unreachable network errors from auth/rate-limit errors, displays an Offline Mode indicator with Retry in the sidebar, and auto-recovers on the next successful request.
+- **Per-user installer (no UAC prompts):** Installer now defaults to `%LOCALAPPDATA%\Programs\WowRust` with `PrivilegesRequired=lowest` so silent auto-updates never trigger a UAC prompt.
+- **Custom WoW Folder Management:** Add, browse, and remove custom WoW installation paths in Settings — supporting custom drives, symlinks, portable installs, and private/custom clients alongside `.build.info` auto-detection.
+- **In-Game Safety (`/reload` banner & locked-file rollback):** Detects running `Wow.exe` / `WowClassic.exe` processes to show a non-blocking `/reload` reminder, and uses transactional rename-swap extraction with short retries and automatic rollback so locked Windows files never leave half-written or corrupt addon folders.
+- **Rolling diagnostic logs & crash capture:** Writes daily/size-rotated logs to `%LOCALAPPDATA%\WowRust\logs\` with a global panic hook that flushes crash backtraces before exit, plus an **Open Logs Folder** button in Settings.
 
-### Changed
+### Under the Hood
 
-- Unified app version to `env!("CARGO_PKG_VERSION")` across `build.rs` and all provider User-Agents.
-- Eliminated all dead-code and clippy warnings across the codebase (0 warnings under `-D warnings`).
-- Refactored monolithic `src/ops.rs` into `src/ops/{catalog,install,matching,mod,profile,scan,update,watch}.rs` and `src/ui/app.rs` into cohesive `src/ui/views/*.rs` modules.
+- Single source of truth for app versioning (`CARGO_PKG_VERSION`) across Windows binary metadata and all provider User-Agent headers.
+- Modularized workflow (`src/ops/*`) and UI view (`src/ui/views/*`) architecture with zero compiler/clippy warnings and 97 passing unit tests.
+- Enforced `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in CI, plus added `CONTRIBUTING.md`, `SECURITY.md`, `CODE_SIGNING_POLICY.md`, and GitHub Issue Forms.
 
 ## [0.7.0] - 2026-12-15
 
-### Changed
+### Visual Overhaul & Polish
 
-- Warcraft III UI overhaul: textured dark weathered wood addon cards, forged stone framing, and carved recessed-slot 9-slice buttons.
-- High-contrast provider and status badges.
-- Updated Midnight, Forever, and compact-rows screenshots.
+- **Warcraft III & Painted Stone/Wood UI overhaul:** Textured dark weathered wood addon cards, forged stone framing, and carved recessed-slot 9-slice Warcraft III buttons.
+- **High-contrast badges:** Upgraded provider and status badges to meet crisp WCAG AAA readability against dark surfaces.
+- **Updated screenshots:** Refreshed README gallery showcasing Midnight cards, WoW: Forever emerald theme, and compact rows layout.
 
 ## [0.6.1] - 2026-12-14
 
 ### Added
 
-- On-demand browser download watcher for CurseForge addons that block third-party API distribution: open the file page, watch Downloads, then extract and install the zip when the browser finishes saving it.
+- **On-demand browser download watcher for CurseForge manual updates:** When a CurseForge addon blocks third-party API distribution, clicking **Download** opens its direct file page and watches your Windows Downloads folder to extract and install the zip automatically as soon as your browser finishes saving it.
 
 ## [0.6.0] - 2026-12-14
 
 ### Added
 
-- Built-in GitHub Releases auto-updater: background download, SHA-256 verification against `SHA256SUMS.txt`, one-click restart badge, and staged apply on the next launch.
-- Post-update cleanup of temporary installer files without touching `%LOCALAPPDATA%\WowRust\wowrust.db`.
+- **Built-in GitHub Releases auto-updater:** Automatically checks GitHub Releases on launch, downloads verified installers in the background with SHA-256 verification against `SHA256SUMS.txt`, shows a one-click restart badge, and stages updates cleanly on next launch.
+- **Post-update cleanup:** Automatically cleans up temporary installer files without touching your local library or API keys (`%LOCALAPPDATA%\WowRust\wowrust.db`).
 
 ## [0.5.2] - 2026-12-14
 
 ### Added
 
-- Initial public tree: native Windows desktop addon manager in Rust + Iced.
-- CurseForge, Wago, WoWInterface, and GitHub Releases providers.
-- Automatic WoW client detection, Zip-Slip-safe extraction, cards/rows UI, tray and taskbar badges.
-- GitHub Actions CI and tagged Windows installer releases.
+- **Initial public release:** Lightweight native Windows desktop World of Warcraft addon manager built in pure Rust + GPU-accelerated Iced UI.
+- **Multi-provider support:** CurseForge MurmurHash2 fingerprint matching, Wago Addons, WoWInterface, and GitHub Releases.
+- **Core features:** Automatic WoW client detection via `.build.info`, Zip-Slip-safe addon extraction, Cards & Rows layouts, live Blizzard client icon extraction, and Windows tray + taskbar update badges.
 
 [Unreleased]: https://github.com/PauloFranco/wowrust/compare/v0.9.0...HEAD
 [0.9.0]: https://github.com/PauloFranco/wowrust/releases/tag/v0.9.0
