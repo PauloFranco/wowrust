@@ -519,6 +519,46 @@ mod win {
         }
     }
 
+    pub fn show_notification(title: &str, body: &str) {
+        let title = title.to_string();
+        let body = body.to_string();
+        let _ = std::thread::Builder::new()
+            .name("wowrust-toast".to_string())
+            .spawn(move || show_winrt_toast(&title, &body));
+    }
+
+    fn show_winrt_toast(title: &str, body: &str) {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "\
+            function XmlEnc([string]$s) { \
+                ($s -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' -replace '\"','&quot;') \
+            }; \
+            $title = XmlEnc $env:WOWRUST_TOAST_TITLE; \
+            $body = XmlEnc $env:WOWRUST_TOAST_BODY; \
+            $xml = \"<toast><visual><binding template='ToastGeneric'><text>$title</text><text>$body</text></binding></visual></toast>\"; \
+            $doc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::New(); \
+            $doc.LoadXml($xml); \
+            $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::New($doc); \
+            $notifier = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::CreateToastNotifier('WowRust'); \
+            $notifier.Show($toast);";
+        let _ = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("WOWRUST_TOAST_TITLE", title)
+            .env("WOWRUST_TOAST_BODY", body)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
     fn apply_tray_badge(tray: &Option<TrayIcon>, icon_png: &[u8], count: usize) {
         let Some(tray) = tray else {
             return;
@@ -651,11 +691,54 @@ mod win {
     pub fn apply_taskbar_badge_for_hwnd(_hwnd: isize, _count: usize) {}
     pub fn signal_existing_instance() {}
     pub fn shutdown() {}
+    pub fn show_notification(_title: &str, _body: &str) {}
 }
 
 pub use win::{
     apply_taskbar_badge_for_hwnd, set_badge_count, shutdown, signal_existing_instance, start,
 };
+
+/// Stable identity for an available update, used to avoid duplicate toast spam.
+pub fn update_identity_key(provider: &str, identity: &str, latest_version: Option<&str>) -> String {
+    format!(
+        "{}|{}|{}",
+        provider.trim().to_ascii_lowercase(),
+        identity.trim().to_ascii_lowercase(),
+        latest_version.unwrap_or("").trim()
+    )
+}
+
+/// Builds Windows notification title/body for newly available addon updates.
+/// Returns `None` when there is nothing to announce.
+pub fn format_updates_available_notification(
+    count: usize,
+    names: &[String],
+) -> Option<(String, String)> {
+    if count == 0 {
+        return None;
+    }
+    let title = "WowRust".to_string();
+    let body = match (count, names.first().map(String::as_str)) {
+        (1, Some(name)) => format!("{name} has an update available."),
+        (1, None) => "1 addon update is available.".to_string(),
+        (n, _) if n <= 3 && !names.is_empty() => {
+            let listed = names.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
+            format!("{n} addon updates available: {listed}.")
+        }
+        (n, _) => format!("{n} addon updates are available."),
+    };
+    Some((title, body))
+}
+
+/// Shows a native Windows toast with no console window flash.
+pub fn show_notification(title: &str, body: &str) {
+    #[cfg(windows)]
+    win::show_notification(title, body);
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -729,5 +812,30 @@ mod tests {
             );
             let _ = ((*vtbl).release)(ptr);
         }
+    }
+
+    #[test]
+    fn formats_toast_text_for_single_and_multiple_updates() {
+        assert!(format_updates_available_notification(0, &[]).is_none());
+
+        let one = format_updates_available_notification(1, &["WeakAuras".to_string()]).unwrap();
+        assert_eq!(one.0, "WowRust");
+        assert_eq!(one.1, "WeakAuras has an update available.");
+
+        let few = format_updates_available_notification(
+            2,
+            &["WeakAuras".to_string(), "Details".to_string()],
+        )
+        .unwrap();
+        assert!(few.1.contains("2 addon updates available"));
+        assert!(few.1.contains("WeakAuras"));
+
+        let many = format_updates_available_notification(12, &["A".to_string()]).unwrap();
+        assert_eq!(many.1, "12 addon updates are available.");
+
+        assert_eq!(
+            update_identity_key("CurseForge", "WeakAuras", Some("5.0.0")),
+            "curseforge|weakauras|5.0.0"
+        );
     }
 }

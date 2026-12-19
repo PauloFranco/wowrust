@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -19,6 +20,74 @@ pub const SETTING_GITHUB_TOKEN: &str = "github_token";
 pub const SETTING_WAGO_API_KEY: &str = "wago_api_key";
 pub const SETTING_VIEW_MODE: &str = "addon_view_mode";
 pub const SETTING_SHOW_BG_ART: &str = "show_background_art";
+pub const SETTING_BACKGROUND_CHECK_INTERVAL: &str = "background_check_interval";
+pub const SETTING_TOAST_NOTIFICATIONS: &str = "toast_notifications";
+pub const SETTING_START_WITH_WINDOWS: &str = "start_with_windows";
+
+/// Background addon update polling while WowRust is running.
+/// Default is [`BackgroundCheckInterval::FourHours`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundCheckInterval {
+    Off,
+    OneHour,
+    FourHours,
+    TwelveHours,
+}
+
+impl BackgroundCheckInterval {
+    pub const ALL: [Self; 4] = [Self::Off, Self::OneHour, Self::FourHours, Self::TwelveHours];
+    /// Sensible default: check every 4 hours while the app (or tray) is running.
+    pub const DEFAULT: Self = Self::FourHours;
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::OneHour => "1h",
+            Self::FourHours => "4h",
+            Self::TwelveHours => "12h",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" | "none" => Self::Off,
+            "1" | "1h" | "hour" | "every 1 hour" => Self::OneHour,
+            "12" | "12h" | "every 12 hours" => Self::TwelveHours,
+            "4" | "4h" | "every 4 hours" => Self::FourHours,
+            _ => Self::DEFAULT,
+        }
+    }
+
+    pub fn duration(self) -> Option<Duration> {
+        match self {
+            Self::Off => None,
+            Self::OneHour => Some(Duration::from_secs(60 * 60)),
+            Self::FourHours => Some(Duration::from_secs(4 * 60 * 60)),
+            Self::TwelveHours => Some(Duration::from_secs(12 * 60 * 60)),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::OneHour => "Every 1 hour",
+            Self::FourHours => "Every 4 hours",
+            Self::TwelveHours => "Every 12 hours",
+        }
+    }
+}
+
+impl std::fmt::Display for BackgroundCheckInterval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+fn parse_bool_setting(value: Option<String>, default: bool) -> bool {
+    value
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+        .unwrap_or(default)
+}
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -185,6 +254,9 @@ pub struct AppSettingsSnapshot {
     pub close_to_tray: bool,
     pub addon_view_mode: String,
     pub show_background_art: bool,
+    pub background_check_interval: String,
+    pub toast_notifications: bool,
+    pub start_with_windows: bool,
 }
 
 impl Default for AppSettingsSnapshot {
@@ -198,6 +270,9 @@ impl Default for AppSettingsSnapshot {
             close_to_tray: true,
             addon_view_mode: "cards".to_string(),
             show_background_art: true,
+            background_check_interval: BackgroundCheckInterval::DEFAULT.as_setting().to_string(),
+            toast_notifications: true,
+            start_with_windows: false,
         }
     }
 }
@@ -795,10 +870,7 @@ impl Database {
             .filter(|v| matches!(v.as_str(), "release" | "beta" | "alpha"))
             .unwrap_or_else(|| "release".to_string());
 
-        let close_to_tray = self
-            .get_setting(SETTING_CLOSE_TO_TRAY)?
-            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-            .unwrap_or(true);
+        let close_to_tray = parse_bool_setting(self.get_setting(SETTING_CLOSE_TO_TRAY)?, true);
 
         let addon_view_mode = self
             .get_setting(SETTING_VIEW_MODE)?
@@ -806,10 +878,21 @@ impl Database {
             .filter(|v| matches!(v.as_str(), "cards" | "rows"))
             .unwrap_or_else(|| "cards".to_string());
 
-        let show_background_art = self
-            .get_setting(SETTING_SHOW_BG_ART)?
-            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-            .unwrap_or(true);
+        let show_background_art = parse_bool_setting(self.get_setting(SETTING_SHOW_BG_ART)?, true);
+
+        let background_check_interval = BackgroundCheckInterval::from_setting(
+            self.get_setting(SETTING_BACKGROUND_CHECK_INTERVAL)?
+                .as_deref()
+                .unwrap_or(""),
+        )
+        .as_setting()
+        .to_string();
+
+        let toast_notifications =
+            parse_bool_setting(self.get_setting(SETTING_TOAST_NOTIFICATIONS)?, true);
+
+        let start_with_windows =
+            parse_bool_setting(self.get_setting(SETTING_START_WITH_WINDOWS)?, false);
 
         Ok(AppSettingsSnapshot {
             curseforge_api_key: api_key,
@@ -820,6 +903,9 @@ impl Database {
             close_to_tray,
             addon_view_mode,
             show_background_art,
+            background_check_interval,
+            toast_notifications,
+            start_with_windows,
         })
     }
 }
@@ -921,6 +1007,23 @@ mod tests {
         let settings = db.load_settings().unwrap();
         assert_eq!(settings.curseforge_api_key, "test-key-123");
         assert!(!settings.close_to_tray);
+        assert_eq!(
+            settings.background_check_interval,
+            BackgroundCheckInterval::DEFAULT.as_setting()
+        );
+        assert!(settings.toast_notifications);
+        assert!(!settings.start_with_windows);
+
+        db.set_setting(SETTING_BACKGROUND_CHECK_INTERVAL, Some("off"))
+            .unwrap();
+        db.set_setting(SETTING_TOAST_NOTIFICATIONS, Some("false"))
+            .unwrap();
+        db.set_setting(SETTING_START_WITH_WINDOWS, Some("true"))
+            .unwrap();
+        let settings = db.load_settings().unwrap();
+        assert_eq!(settings.background_check_interval, "off");
+        assert!(!settings.toast_notifications);
+        assert!(settings.start_with_windows);
 
         let inst = db
             .upsert_installation(&UpsertInstallation {
@@ -1157,5 +1260,31 @@ mod tests {
         assert!(db.list_installations().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_check_interval_parses_and_defaults_to_four_hours() {
+        assert_eq!(
+            BackgroundCheckInterval::from_setting(""),
+            BackgroundCheckInterval::FourHours
+        );
+        assert_eq!(
+            BackgroundCheckInterval::from_setting("bogus"),
+            BackgroundCheckInterval::FourHours
+        );
+        assert_eq!(
+            BackgroundCheckInterval::from_setting("off").duration(),
+            None
+        );
+        assert_eq!(
+            BackgroundCheckInterval::from_setting("1h").duration(),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(
+            BackgroundCheckInterval::FourHours.duration(),
+            Some(Duration::from_secs(4 * 3600))
+        );
+        assert_eq!(BackgroundCheckInterval::FourHours.label(), "Every 4 hours");
+        assert_eq!(BackgroundCheckInterval::Off.to_string(), "Off");
     }
 }

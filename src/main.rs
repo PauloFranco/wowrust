@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod db;
 mod images;
 mod logging;
+mod offline;
 mod ops;
 mod paths;
+mod profile;
 mod providers;
 mod tray;
 mod ui;

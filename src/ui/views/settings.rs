@@ -6,6 +6,7 @@ use iced::widget::{
 };
 use iced::{Element, Length};
 
+use crate::db::BackgroundCheckInterval;
 use crate::providers::ReleaseChannel;
 use crate::ui::app::{App, AppUpdateState, Message};
 use crate::ui::icons::{self, Icon};
@@ -122,6 +123,66 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
                         .size(16),
                 ]
                 .align_y(Vertical::Center),
+                row![
+                    column![
+                        text("Background update checks")
+                            .size(12)
+                            .color(palette.text_muted),
+                        pick_list(
+                            BackgroundCheckInterval::ALL.as_slice(),
+                            Some(BackgroundCheckInterval::from_setting(
+                                &app.settings.background_check_interval
+                            )),
+                            Message::SettingsBackgroundIntervalChanged,
+                        )
+                        .padding([8, 10])
+                        .style(theme::dark_pick_list(palette)),
+                    ]
+                    .spacing(4)
+                    .width(Length::FillPortion(1)),
+                    column![
+                        text("Default is every 4 hours while WowRust is running, including when minimized to the tray.")
+                            .size(12)
+                            .color(palette.text_muted),
+                    ]
+                    .spacing(4)
+                    .width(Length::FillPortion(2)),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+                row![
+                    checkbox(app.settings.toast_notifications)
+                        .label("Show Windows notification when updates arrive")
+                        .on_toggle(Message::SettingsToastNotificationsToggled)
+                        .size(16),
+                ]
+                .align_y(Vertical::Center),
+                row![
+                    checkbox(app.settings.start_with_windows)
+                        .label("Start with Windows (current user, no admin required)")
+                        .on_toggle(Message::SettingsStartWithWindowsToggled)
+                        .size(16),
+                ]
+                .align_y(Vertical::Center),
+                row![
+                    wc_text_button(
+                        "Export Profile (JSON)",
+                        WcButtonTone::Iron,
+                        is_busy,
+                        (!is_busy).then_some(Message::ExportProfileClicked),
+                        [9, 14],
+                        13,
+                    ),
+                    wc_text_button(
+                        "Import Profile (JSON)",
+                        WcButtonTone::Iron,
+                        is_busy,
+                        (!is_busy).then_some(Message::ImportProfileClicked),
+                        [9, 14],
+                        13,
+                    ),
+                ]
+                .spacing(8),
                 row![wc_text_button(
                     "Save Settings",
                     WcButtonTone::Blue,

@@ -197,6 +197,37 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
 
     let mut sidebar_items = column![brand].spacing(8).height(Length::Fill);
 
+    if app.offline.is_offline {
+        let offline_banner = container(
+            column![
+                row![
+                    icons::icon(Icon::AlertTriangle, 14.0, theme::ACCENT_GOLD),
+                    text("Offline Mode").size(12).color(theme::ACCENT_GOLD),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+                text(app.offline.banner_text())
+                    .size(10)
+                    .color(palette.text_muted),
+                wc_text_button(
+                    "Retry Connection",
+                    WcButtonTone::Bronze,
+                    app.busy_text.is_some(),
+                    app.busy_text
+                        .is_none()
+                        .then_some(Message::RetryOfflineConnection),
+                    [5, 8],
+                    11,
+                ),
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(theme::banner_style(false));
+        sidebar_items = sidebar_items.push(offline_banner);
+    }
+
     match &app.app_update_state {
         AppUpdateState::Ready(pending) => {
             let hero_tone = WcButtonTone::Blue;
