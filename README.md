@@ -2,6 +2,10 @@
 
 A lightweight, native Windows desktop World of Warcraft addon manager built in pure Rust with GPU-accelerated [Iced](https://iced.rs/) UI. Designed for sub-second startup, crisp 60fps scrolling, multi-provider fingerprint matching, and zero unnecessary background bloat.
 
+**[Code signing policy](CODE_SIGNING_POLICY.md).** Pending SignPath Foundation application; current builds are unsigned.
+
+See also [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), and [Security](SECURITY.md).
+
 ---
 
 ## Highlights
@@ -46,7 +50,7 @@ A lightweight, native Windows desktop World of Warcraft addon manager built in p
 
 | Provider | Key Required? | Matching & Capabilities |
 | :--- | :--- | :--- |
-| **CurseForge** | API Key required | MurmurHash2 fingerprint matching, search, screenshots, changelogs, release channels, manual-download detection |
+| **CurseForge** | Free user API key ([console.curseforge.com](https://console.curseforge.com)) | BYOK only: no WowRust-hosted proxy. MurmurHash2 fingerprint matching, search, screenshots, changelogs, release channels, manual-download detection |
 | **Wago Addons** | Access Key required | Multi-provider fingerprint matching, search, popular addons, gallery previews |
 | **WoWInterface** | None | `## X-WoWI-ID` TOC matching, browse/search, file details, direct downloads |
 | **GitHub Releases** | Optional (higher rate limit) | Repo URL install (`https://github.com/owner/repo`), smart asset selection, release updates |
@@ -60,8 +64,10 @@ API keys and tokens are stored locally on your machine in `%LOCALAPPDATA%\WowRus
 Each [GitHub Release](../../releases) ships a ready-to-run Windows installer (`WowRust-Setup-<version>.exe`) and `SHA256SUMS.txt` built automatically from clean source in GitHub Actions with **no bundled API keys or personal configuration**.
 
 1. Download the latest `WowRust-Setup-<version>.exe` from [GitHub Releases](../../releases).
-2. Run the installer (defaults to `C:\Program Files (x86)\WowRust`, customizable during setup).
-3. Open **Settings** in WowRust to add your CurseForge API key and/or Wago Access Key if desired, then click **Scan Now** or **Check for Updates**.
+2. Run the installer. It is per-user and does not show a UAC prompt. The default directory is `%LOCALAPPDATA%\Programs\WowRust` (customizable during setup).
+3. Open **Settings** in WowRust to add your CurseForge API key and/or Wago Access Key if desired, then click **Scan Now** or **Check for Updates**. GitHub Releases and WoWInterface work with no key.
+
+Uninstall from the Start Menu shortcut **Uninstall WowRust**, or from Windows **Settings > Apps**. That removes the program under `%LOCALAPPDATA%\Programs\WowRust`. Your library and API keys stay in `%LOCALAPPDATA%\WowRust`.
 
 ---
 
@@ -75,9 +81,11 @@ Each [GitHub Release](../../releases) ships a ready-to-run Windows installer (`W
 
 ### Commands
 
-Run the unit test suite:
+CI quality gates (required on pull requests):
 
 ```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
@@ -97,7 +105,9 @@ Compile the Windows installer (`packaging\dist\WowRust-Setup-<version>.exe`):
 
 ## Creating a Release
 
-The [Release workflow](.github/workflows/release.yml) automatically tests, compiles `WowRust.exe`, builds the clean Inno Setup Windows installer (`WowRust-Setup-<version>.exe`), generates `SHA256SUMS.txt`, and attaches both artifacts to the GitHub Release whenever a `v*` tag is pushed.
+The [Release workflow](.github/workflows/release.yml) runs on GitHub-hosted `windows-latest` runners. On a `v*` tag it tests, compiles `WowRust.exe`, builds the per-user Inno Setup installer (`WowRust-Setup-<version>.exe`), and attaches the installer, `WowRust.exe`, and `SHA256SUMS.txt` to the GitHub Release. Checksums are taken from those published files.
+
+Code signing is a [SignPath Foundation](https://signpath.org/) scaffold. It runs only when the repository variable `SIGNPATH_ORGANIZATION_ID` and the repository secret `SIGNPATH_API_TOKEN` are both set. Otherwise the workflow logs that signing was skipped and publishes the unsigned build. No organization id or token is stored in the repo. Setup, the unsigned fallback, and the approver rules are in the [Code signing policy](CODE_SIGNING_POLICY.md).
 
 Before tagging a release:
 

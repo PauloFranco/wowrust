@@ -1,0 +1,107 @@
+name: Bug report
+description: Report a problem with WowRust on Windows
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for a clear report. Do **not** paste API keys, tokens, or the contents of `%LOCALAPPDATA%\WowRust\wowrust.db`.
+        Security issues belong in a private [GitHub security advisory](../../security/advisories/new), not here.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Describe the bug
+      description: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps a maintainer can follow.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: version
+    attributes:
+      label: WowRust version
+      options:
+        - "0.7.0"
+        - "0.6.1"
+        - "0.6.0"
+        - "0.5.2"
+        - Built from source (main or a branch)
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: dropdown
+    id: wow-client
+    attributes:
+      label: WoW client
+      multiple: true
+      options:
+        - Retail (Midnight)
+        - "WoW: Forever"
+        - Classic
+        - Classic Era
+        - PTR
+        - Beta
+        - Other / not applicable
+    validations:
+      required: false
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider involved
+      multiple: true
+      options:
+        - CurseForge
+        - Wago
+        - WoWInterface
+        - GitHub Releases
+        - TukUI / ElvUI
+        - App auto-updater
+        - None / not sure
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant logs. Strip API keys first.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I have not included API keys, tokens, or other secrets.
+          required: true
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
