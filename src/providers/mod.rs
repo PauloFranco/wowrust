@@ -3,6 +3,7 @@
 pub mod curseforge;
 pub mod github;
 pub mod tukui;
+pub mod url_parser;
 pub mod wago;
 pub mod wowinterface;
 

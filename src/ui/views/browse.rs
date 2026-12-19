@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, pick_list, row, text, text_input};
+use iced::widget::{button, column, container, pick_list, row, space, text, text_input};
 use iced::{Element, Length};
 
 use crate::providers::github::GitHubClient;
@@ -29,9 +29,20 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
         })
         .collect();
 
-    let header_row = row![text("Explore Addons").size(24).color(palette.text_primary)]
-        .spacing(10)
-        .align_y(Vertical::Center);
+    let header_row = row![
+        text("Explore Addons").size(24).color(palette.text_primary),
+        space().width(Length::Fill),
+        wc_text_button(
+            "Install from URL",
+            WcButtonTone::Brass,
+            active.is_none(),
+            active.is_some().then_some(Message::OpenInstallUrlModal),
+            [7, 14],
+            12,
+        ),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
 
     let gh_transfer_stage = GitHubClient::parse_repo_slug(&app.github_url_input)
         .and_then(|slug| app.addon_transfers.get(&transfer_key("github", &slug)));

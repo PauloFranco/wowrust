@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use iced::alignment::Vertical;
 use iced::futures::SinkExt;
 use iced::stream;
-use iced::widget::{column, container, image, row, text};
+use iced::widget::{column, container, image, row, stack, text};
 use iced::{Element, Length, Padding, Task, Theme};
 
 use crate::db::{
@@ -28,6 +28,8 @@ use crate::ui::ornate::{self, OrnateKind};
 use crate::ui::theme::{self, ExpansionTheme, ThemePalette};
 use crate::ui::views;
 use crate::ui::views::helpers::{format_client_label, transfer_key, wc_text_button};
+use crate::ui::views::modals::{InstallUrlModalState, LinkModalState, LinkProviderFilter};
+use crate::ui::views::onboarding::{OnboardingState, OnboardingStep};
 use crate::ui::warcraft_assets::WcButtonTone;
 use crate::updater::{self, AppUpdateEvent, PendingUpdate};
 use crate::wow::client_icon;
@@ -261,6 +263,36 @@ pub enum Message {
     CheckAppUpdateClicked,
     AppUpdateEvent(Box<AppUpdateEvent>),
     RestartToApplyAppUpdate,
+
+    OpenLinkModal(Box<InstalledAddon>),
+    OpenSwitchProviderModal(Box<InstalledAddon>),
+    CloseLinkModal,
+    LinkModalQueryChanged(String),
+    LinkModalFilterChanged(LinkProviderFilter),
+    LinkModalUrlChanged(String),
+    SearchLinkCandidates,
+    LinkCandidatesLoaded(Result<Vec<RemoteAddon>, String>),
+    SelectLinkCandidate(String, String),
+    SubmitLinkModalUrl,
+    LinkOperationFinished(Box<Result<AppSnapshot, String>>),
+
+    OpenInstallUrlModal,
+    CloseInstallUrlModal,
+    InstallUrlModalChanged(String),
+    SubmitInstallUrlModal,
+    InstallUrlResolved(Box<Result<(crate::providers::ProviderKind, String, RemoteAddon), String>>),
+
+    OpenOnboarding,
+    OnboardingStepSelected(OnboardingStep),
+    OnboardingCfKeyChanged(String),
+    OnboardingWagoKeyChanged(String),
+    OnboardingSaveCfKey,
+    OnboardingSaveWagoKey,
+    OnboardingTestCfKey,
+    OnboardingTestWagoKey,
+    OnboardingKeyTested(bool, Result<String, String>),
+    SkipOnboarding,
+    FinishOnboarding,
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +362,9 @@ pub struct App {
     startup_check_pending: bool,
     last_badge_count: Option<usize>,
     pub(crate) app_update_state: AppUpdateState,
+    pub(crate) link_modal: Option<LinkModalState>,
+    pub(crate) install_url_modal: Option<InstallUrlModalState>,
+    pub(crate) onboarding: Option<OnboardingState>,
 }
 
 impl App {
@@ -433,6 +468,9 @@ impl App {
             startup_check_pending: true,
             last_badge_count: None,
             app_update_state: initial_update_state,
+            link_modal: None,
+            install_url_modal: None,
+            onboarding: None,
         };
 
         let snap_task = Task::perform(
@@ -776,6 +814,19 @@ impl App {
                         let snap_task = self.apply_snapshot(snap);
                         if self.startup_check_pending {
                             self.startup_check_pending = false;
+                            let onboarding_done = Database::open(&self.paths.db_path)
+                                .ok()
+                                .and_then(|db| {
+                                    db.get_setting("onboarding_completed").ok().flatten()
+                                })
+                                .as_deref()
+                                == Some("true");
+                            let has_keys = !self.settings.curseforge_api_key.trim().is_empty()
+                                || !self.settings.wago_api_key.trim().is_empty();
+                            if !onboarding_done && !has_keys {
+                                self.onboarding = Some(OnboardingState::new());
+                                return snap_task;
+                            }
                             if let Some(inst_id) = self.active_installation_id {
                                 let paths = self.paths.clone();
                                 if self.addons.is_empty() {
@@ -1673,6 +1724,406 @@ impl App {
                     Task::none()
                 }
             }
+            Message::OpenLinkModal(addon) => {
+                self.link_modal = Some(LinkModalState::new(*addon, false));
+                self.update(Message::SearchLinkCandidates)
+            }
+            Message::OpenSwitchProviderModal(addon) => {
+                self.link_modal = Some(LinkModalState::new(*addon, true));
+                self.update(Message::SearchLinkCandidates)
+            }
+            Message::CloseLinkModal => {
+                if self.link_modal.as_ref().is_none_or(|m| !m.submitting) {
+                    self.link_modal = None;
+                }
+                Task::none()
+            }
+            Message::LinkModalQueryChanged(q) => {
+                if let Some(ref mut modal) = self.link_modal {
+                    modal.query = q;
+                }
+                Task::none()
+            }
+            Message::LinkModalFilterChanged(filter) => {
+                if let Some(ref mut modal) = self.link_modal {
+                    modal.provider_filter = filter;
+                    modal.error = None;
+                }
+                if filter == LinkProviderFilter::CurseForge
+                    && self.settings.curseforge_api_key.trim().is_empty()
+                {
+                    if let Some(ref mut modal) = self.link_modal {
+                        modal.candidates.clear();
+                        modal.loading = false;
+                    }
+                    return Task::none();
+                }
+                self.update(Message::SearchLinkCandidates)
+            }
+            Message::LinkModalUrlChanged(url) => {
+                if let Some(ref mut modal) = self.link_modal {
+                    modal.url_input = url;
+                    modal.error = None;
+                }
+                Task::none()
+            }
+            Message::SearchLinkCandidates => {
+                let (query, provider_filter) = match self.link_modal.as_mut() {
+                    Some(modal) if !modal.query.trim().is_empty() => {
+                        modal.loading = true;
+                        modal.searched = true;
+                        modal.error = None;
+                        (
+                            modal.query.clone(),
+                            modal.provider_filter.to_provider_kind(),
+                        )
+                    }
+                    _ => return Task::none(),
+                };
+                let paths = self.paths.clone();
+                let inst_id = self.active_installation_id;
+                Task::perform(
+                    async move {
+                        ops::matching::search_link_candidates(
+                            paths,
+                            inst_id,
+                            provider_filter,
+                            query,
+                        )
+                        .await
+                    },
+                    Message::LinkCandidatesLoaded,
+                )
+            }
+            Message::LinkCandidatesLoaded(res) => {
+                if let Some(ref mut modal) = self.link_modal {
+                    modal.loading = false;
+                    match res {
+                        Ok(list) => {
+                            let urls: Vec<String> = list
+                                .iter()
+                                .filter_map(|r| r.thumbnail_url.clone())
+                                .collect();
+                            modal.candidates = list;
+                            return self.queue_image_fetches(urls, 96);
+                        }
+                        Err(err) => {
+                            modal.candidates.clear();
+                            modal.error = Some(err);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SelectLinkCandidate(provider, ext_id) => {
+                let (inst_id, addon_id, is_switch) = match self.link_modal.as_mut() {
+                    Some(modal) if !modal.submitting => {
+                        modal.submitting = true;
+                        modal.error = None;
+                        (modal.addon.installation_id, modal.addon.id, modal.is_switch)
+                    }
+                    _ => return Task::none(),
+                };
+                let paths = self.paths.clone();
+                Task::perform(
+                    async move {
+                        if is_switch {
+                            ops::matching::switch_addon_provider(
+                                paths, inst_id, addon_id, provider, ext_id,
+                            )
+                            .await
+                        } else {
+                            ops::matching::link_addon_to_provider(
+                                paths, inst_id, addon_id, provider, ext_id,
+                            )
+                            .await
+                        }
+                    },
+                    |res| Message::LinkOperationFinished(Box::new(res)),
+                )
+            }
+            Message::SubmitLinkModalUrl => {
+                let (inst_id, addon_id, is_switch, raw_url) = match self.link_modal.as_mut() {
+                    Some(modal) if !modal.submitting => {
+                        let raw = modal.url_input.trim().to_string();
+                        if raw.is_empty() {
+                            return Task::none();
+                        }
+                        modal.submitting = true;
+                        modal.error = None;
+                        (
+                            modal.addon.installation_id,
+                            modal.addon.id,
+                            modal.is_switch,
+                            raw,
+                        )
+                    }
+                    _ => return Task::none(),
+                };
+                let parsed = match crate::providers::url_parser::parse_addon_url(&raw_url) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        if let Some(ref mut modal) = self.link_modal {
+                            modal.submitting = false;
+                            modal.error = Some(err);
+                        }
+                        return Task::none();
+                    }
+                };
+                let paths = self.paths.clone();
+                let provider = parsed.provider.as_str().to_string();
+                let identifier = parsed.identifier;
+                Task::perform(
+                    async move {
+                        if is_switch {
+                            ops::matching::switch_addon_provider(
+                                paths, inst_id, addon_id, provider, identifier,
+                            )
+                            .await
+                        } else {
+                            ops::matching::link_addon_to_provider(
+                                paths, inst_id, addon_id, provider, identifier,
+                            )
+                            .await
+                        }
+                    },
+                    |res| Message::LinkOperationFinished(Box::new(res)),
+                )
+            }
+            Message::LinkOperationFinished(res) => match *res {
+                Ok(snap) => {
+                    self.link_modal = None;
+                    let note = snap.message.clone();
+                    let task = self.apply_snapshot(snap);
+                    if let Some(msg) = note {
+                        self.banner = Some((msg, false));
+                    }
+                    task
+                }
+                Err(err) => {
+                    if let Some(ref mut modal) = self.link_modal {
+                        modal.submitting = false;
+                        modal.error = Some(err);
+                    } else {
+                        self.banner = Some((err, true));
+                    }
+                    Task::none()
+                }
+            },
+            Message::OpenInstallUrlModal => {
+                self.install_url_modal = Some(InstallUrlModalState::default());
+                Task::none()
+            }
+            Message::CloseInstallUrlModal => {
+                if self
+                    .install_url_modal
+                    .as_ref()
+                    .is_none_or(|m| !m.submitting)
+                {
+                    self.install_url_modal = None;
+                }
+                Task::none()
+            }
+            Message::InstallUrlModalChanged(val) => {
+                if let Some(ref mut modal) = self.install_url_modal {
+                    modal.url_input = val;
+                    modal.error = None;
+                }
+                Task::none()
+            }
+            Message::SubmitInstallUrlModal => {
+                let Some(inst_id) = self.active_installation_id else {
+                    if let Some(ref mut modal) = self.install_url_modal {
+                        modal.error =
+                            Some("Select or detect a WoW installation first.".to_string());
+                    }
+                    return Task::none();
+                };
+                let raw_url = match self.install_url_modal.as_mut() {
+                    Some(modal) if !modal.submitting => {
+                        let raw = modal.url_input.trim().to_string();
+                        if raw.is_empty() {
+                            return Task::none();
+                        }
+                        modal.submitting = true;
+                        modal.error = None;
+                        raw
+                    }
+                    _ => return Task::none(),
+                };
+                let paths = self.paths.clone();
+                Task::perform(
+                    async move {
+                        ops::matching::resolve_addon_from_url(&paths, inst_id, &raw_url).await
+                    },
+                    |res| Message::InstallUrlResolved(Box::new(res)),
+                )
+            }
+            Message::InstallUrlResolved(res) => match *res {
+                Ok((provider, external_id, remote)) => {
+                    if !remote.allow_distribution {
+                        if let Some(ref mut modal) = self.install_url_modal {
+                            modal.submitting = false;
+                            modal.error = Some(format!(
+                                "{} disables third-party downloads on {} (Manual Download). Try its GitHub Releases or WoWInterface URL instead.",
+                                remote.name,
+                                provider.label()
+                            ));
+                        }
+                        return Task::none();
+                    }
+                    let Some(inst_id) = self.active_installation_id else {
+                        self.install_url_modal = None;
+                        return Task::none();
+                    };
+                    self.install_url_modal = None;
+                    let ch = ReleaseChannel::from_str_lossy(&self.settings.default_release_channel);
+                    self.spawn_single_addon_transfer(
+                        inst_id,
+                        None,
+                        provider.as_str().to_string(),
+                        external_id,
+                        ch,
+                    )
+                }
+                Err(err) => {
+                    if let Some(ref mut modal) = self.install_url_modal {
+                        modal.submitting = false;
+                        modal.error = Some(err);
+                    } else {
+                        self.banner = Some((err, true));
+                    }
+                    Task::none()
+                }
+            },
+            Message::OpenOnboarding => {
+                self.onboarding = Some(OnboardingState::new());
+                Task::none()
+            }
+            Message::OnboardingStepSelected(step) => {
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.step = step;
+                    ob.status_message = None;
+                }
+                Task::none()
+            }
+            Message::OnboardingCfKeyChanged(val) => {
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.cf_api_key_input = val;
+                    ob.status_message = None;
+                }
+                Task::none()
+            }
+            Message::OnboardingWagoKeyChanged(val) => {
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.wago_key_input = val;
+                    ob.status_message = None;
+                }
+                Task::none()
+            }
+            Message::OnboardingSaveCfKey => {
+                let key = self
+                    .onboarding
+                    .as_ref()
+                    .map(|ob| ob.cf_api_key_input.trim().to_string())
+                    .unwrap_or_default();
+                if key.is_empty() {
+                    return Task::none();
+                }
+                if let Ok(db) = Database::open(&self.paths.db_path) {
+                    let _ = db.set_setting(SETTING_CURSEFORGE_API_KEY, Some(&key));
+                }
+                self.settings.curseforge_api_key = key;
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.cf_api_key_input.clear();
+                    ob.status_message =
+                        Some(("CurseForge API key saved locally.".to_string(), false));
+                }
+                Task::none()
+            }
+            Message::OnboardingSaveWagoKey => {
+                let key = self
+                    .onboarding
+                    .as_ref()
+                    .map(|ob| ob.wago_key_input.trim().to_string())
+                    .unwrap_or_default();
+                if key.is_empty() {
+                    return Task::none();
+                }
+                if let Ok(db) = Database::open(&self.paths.db_path) {
+                    let _ = db.set_setting(SETTING_WAGO_API_KEY, Some(&key));
+                }
+                self.settings.wago_api_key = key;
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.wago_key_input.clear();
+                    ob.status_message = Some(("Wago Access Key saved locally.".to_string(), false));
+                }
+                Task::none()
+            }
+            Message::OnboardingTestCfKey => {
+                let candidate = self
+                    .onboarding
+                    .as_ref()
+                    .map(|ob| ob.cf_api_key_input.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| self.settings.curseforge_api_key.clone());
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.testing_cf = true;
+                    ob.status_message = None;
+                }
+                Task::perform(ops::test_curseforge_key(candidate), |res| {
+                    Message::OnboardingKeyTested(true, res)
+                })
+            }
+            Message::OnboardingTestWagoKey => {
+                let candidate = self
+                    .onboarding
+                    .as_ref()
+                    .map(|ob| ob.wago_key_input.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| self.settings.wago_api_key.clone());
+                if let Some(ref mut ob) = self.onboarding {
+                    ob.testing_wago = true;
+                    ob.status_message = None;
+                }
+                Task::perform(ops::test_wago_key(candidate), |res| {
+                    Message::OnboardingKeyTested(false, res)
+                })
+            }
+            Message::OnboardingKeyTested(is_cf, res) => {
+                if let Some(ref mut ob) = self.onboarding {
+                    if is_cf {
+                        ob.testing_cf = false;
+                    } else {
+                        ob.testing_wago = false;
+                    }
+                    ob.status_message = match res {
+                        Ok(msg) => Some((msg, false)),
+                        Err(err) => Some((err, true)),
+                    };
+                }
+                Task::none()
+            }
+            Message::SkipOnboarding | Message::FinishOnboarding => {
+                if let Ok(db) = Database::open(&self.paths.db_path) {
+                    let _ = db.set_setting("onboarding_completed", Some("true"));
+                }
+                self.onboarding = None;
+                if let Some(inst_id) = self.active_installation_id {
+                    let paths = self.paths.clone();
+                    if self.addons.is_empty() {
+                        self.busy_text = Some(
+                            "Scanning AddOns across GitHub, WoWInterface, TukUI & configured providers..."
+                                .to_string(),
+                        );
+                        return Task::perform(
+                            async move { ops::scan_installation(paths, inst_id).await },
+                            |res| Message::SnapshotLoaded(Box::new(res)),
+                        );
+                    }
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1793,15 +2244,24 @@ impl App {
             Length::Fill,
         );
 
-        container(
+        let base = container(
             row![sidebar, main_stone_panel]
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::solid_bg_box(palette.bg_root))
-        .into()
+        .style(theme::solid_bg_box(palette.bg_root));
+
+        let mut layers = stack![base].width(Length::Fill).height(Length::Fill);
+        if let Some(ref ob) = self.onboarding {
+            layers = layers.push(views::onboarding::view(self, ob, palette));
+        } else if let Some(ref modal) = self.link_modal {
+            layers = layers.push(views::modals::view_link_modal(self, modal, palette));
+        } else if let Some(ref modal) = self.install_url_modal {
+            layers = layers.push(views::modals::view_install_url_modal(self, modal, palette));
+        }
+        layers.into()
     }
 }
 

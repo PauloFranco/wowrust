@@ -55,6 +55,14 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
             [9, 17],
             12,
         ),
+        wc_text_button(
+            "Install from URL",
+            WcButtonTone::Brass,
+            active.is_none(),
+            active.is_some().then_some(Message::OpenInstallUrlModal),
+            [9, 14],
+            12,
+        ),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -187,9 +195,17 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
         root = root.push(
             container(
                 row![
-                    text("Add a CurseForge API key or Wago Access Key in Settings to match fingerprints and download updates.")
-                        .size(13)
+                    text("GitHub, WoWInterface & TukUI/ElvUI work free with zero keys. Add an optional CurseForge or Wago key in Settings for more sources.")
+                        .size(12)
                         .width(Length::Fill),
+                    wc_text_button(
+                        "Setup Guide",
+                        WcButtonTone::Brass,
+                        false,
+                        Some(Message::OpenOnboarding),
+                        [6, 12],
+                        12,
+                    ),
                     wc_text_button(
                         "Open Settings",
                         WcButtonTone::Blue,
@@ -199,7 +215,7 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
                         12,
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Vertical::Center),
             )
             .width(Length::Fill)
@@ -487,18 +503,47 @@ fn view_addon_card<'a>(
         action_btns = action_btns.push(remove_action_button(addon.id, [7, 14], 11));
     }
 
-    let bottom_row = row![left_meta, space().width(Length::Fill), action_btns]
+    let is_cf_manual = addon.provider == "curseforge" && !addon.allow_distribution;
+    let provider_btn = if addon.external_id.is_none() {
+        wc_text_button(
+            "Match / Link Provider",
+            WcButtonTone::Brass,
+            is_busy,
+            (!is_busy).then(|| Message::OpenLinkModal(Box::new(addon.clone()))),
+            [5, 10],
+            10,
+        )
+    } else {
+        wc_text_button(
+            "Switch Provider",
+            if is_cf_manual {
+                WcButtonTone::Brass
+            } else {
+                WcButtonTone::Slate
+            },
+            is_busy,
+            (!is_busy).then(|| Message::OpenSwitchProviderModal(Box::new(addon.clone()))),
+            [5, 10],
+            10,
+        )
+    };
+
+    let mid_row = row![left_meta, space().width(Length::Fill), provider_btn]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+    let bottom_row = row![space().width(Length::Fill), action_btns]
         .spacing(8)
         .align_y(Vertical::Center);
 
     let inner = container(
-        column![top_row, space().height(Length::Fill), bottom_row]
-            .spacing(10)
+        column![top_row, space().height(Length::Fill), mid_row, bottom_row]
+            .spacing(7)
             .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([13, 15]);
+    .padding([12, 15]);
     let kind = if is_highlighted {
         OrnateKind::UpdateCard {
             is_manual: is_manual_update,
@@ -511,7 +556,7 @@ fn view_addon_card<'a>(
         kind,
         palette,
         Length::FillPortion(1),
-        Length::Fixed(138.0),
+        Length::Fixed(168.0),
     )
 }
 
@@ -612,6 +657,31 @@ fn view_addon_row<'a>(
                 11,
             ));
         }
+    }
+
+    let is_cf_manual = addon.provider == "curseforge" && !addon.allow_distribution;
+    if addon.external_id.is_none() {
+        btns = btns.push(wc_text_button(
+            "Match / Link",
+            WcButtonTone::Brass,
+            is_busy,
+            (!is_busy).then(|| Message::OpenLinkModal(Box::new(addon.clone()))),
+            [7, 11],
+            11,
+        ));
+    } else {
+        btns = btns.push(wc_text_button(
+            "Switch Provider",
+            if is_cf_manual {
+                WcButtonTone::Brass
+            } else {
+                WcButtonTone::Slate
+            },
+            is_busy,
+            (!is_busy).then(|| Message::OpenSwitchProviderModal(Box::new(addon.clone()))),
+            [7, 11],
+            11,
+        ));
     }
 
     btns = btns.push(ignore_action_button(addon, [7, 14], 11));

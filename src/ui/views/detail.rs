@@ -131,6 +131,31 @@ pub fn view<'a>(
         } else {
             footer_left = footer_left.push(remove_action_button(installed.id, [7, 14], 12));
         }
+
+        let is_cf_manual = installed.provider == "curseforge" && !installed.allow_distribution;
+        if installed.external_id.is_none() {
+            footer_left = footer_left.push(wc_text_button(
+                "Match / Link Provider",
+                WcButtonTone::Brass,
+                is_busy,
+                (!is_busy).then(|| Message::OpenLinkModal(Box::new(installed.clone()))),
+                [7, 14],
+                12,
+            ));
+        } else {
+            footer_left = footer_left.push(wc_text_button(
+                "Switch Provider",
+                if is_cf_manual {
+                    WcButtonTone::Brass
+                } else {
+                    WcButtonTone::Slate
+                },
+                is_busy,
+                (!is_busy).then(|| Message::OpenSwitchProviderModal(Box::new(installed.clone()))),
+                [7, 14],
+                12,
+            ));
+        }
     }
 
     let mut footer_right = row![].spacing(8).align_y(Vertical::Center);
@@ -337,6 +362,36 @@ fn view_description_tab<'a>(
             .padding(14)
             .style(theme::elevated_box(palette)),
         );
+
+        if addon.provider == "curseforge" && !addon.allow_distribution {
+            col = col.push(
+                container(
+                    row![
+                        text(
+                            "This CurseForge addon requires Manual Download. Switch it to GitHub Releases, WoWInterface, or TukUI/ElvUI for one-click updates."
+                        )
+                        .size(12)
+                        .color(palette.text_primary)
+                        .width(Length::Fill),
+                        wc_text_button(
+                            "Switch Provider",
+                            WcButtonTone::Brass,
+                            app.busy_text.is_some(),
+                            app.busy_text
+                                .is_none()
+                                .then(|| Message::OpenSwitchProviderModal(Box::new(addon.clone()))),
+                            [6, 12],
+                            11,
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::badge_style(theme::ACCENT_GOLD)),
+            );
+        }
     }
 
     if !detail.activities.is_empty() {
