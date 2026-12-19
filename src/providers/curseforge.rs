@@ -12,8 +12,9 @@ use serde_json::json;
 
 use crate::providers::{
     AddonScreenshot, FingerprintLookupResult, FingerprintMatch, GameVersionType, ProviderError,
-    ReleaseChannel, RemoteAddon, RemoteFile, RemoteFileModule, SearchQuery, check_http_response,
-    deserialize_null_default, download_file_with_progress, parse_json_response,
+    ProviderKind, ReleaseChannel, RemoteAddon, RemoteDependency, RemoteFile, RemoteFileModule,
+    SearchQuery, deserialize_null_default, download_file_with_progress, parse_json_response,
+    send_checked,
 };
 
 pub const WOW_GAME_ID: i64 = 1;
@@ -80,10 +81,12 @@ impl CurseForgeClient {
         format!("{}{}", self.base_url.trim_end_matches('/'), path)
     }
 
-    async fn check_response(
-        response: reqwest::Response,
+    async fn send(
+        &self,
+        context: impl Into<String>,
+        request: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, ProviderError> {
-        check_http_response(response).await
+        send_checked(ProviderKind::CurseForge, context, request).await
     }
 
     pub async fn test_connection(&self) -> Result<usize, ProviderError> {
@@ -94,16 +97,15 @@ impl CurseForgeClient {
     pub async fn get_version_types(&self) -> Result<Vec<GameVersionType>, ProviderError> {
         self.ensure_api_key()?;
         let response = self
-            .http
-            .get(self.url(&format!("/games/{WOW_GAME_ID}/version-types")))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("GET /version-types", e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                "GET /version-types",
+                self.http
+                    .get(self.url(&format!("/games/{WOW_GAME_ID}/version-types")))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json"),
+            )
+            .await?;
         let payload: CfDataResponse<Vec<CfGameVersionType>> =
             Self::parse_json(response, "GET /version-types").await?;
         Ok(payload
@@ -128,17 +130,16 @@ impl CurseForgeClient {
         self.ensure_api_key()?;
 
         let response = self
-            .http
-            .post(self.url(&format!("/fingerprints/{WOW_GAME_ID}")))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .json(&json!({ "fingerprints": fingerprints }))
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("POST /fingerprints", e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                "POST /fingerprints",
+                self.http
+                    .post(self.url(&format!("/fingerprints/{WOW_GAME_ID}")))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json")
+                    .json(&json!({ "fingerprints": fingerprints })),
+            )
+            .await?;
         let payload: CfDataResponse<CfFingerprintsResult> =
             Self::parse_json(response, "POST /fingerprints").await?;
         let data = payload.data;
@@ -203,17 +204,16 @@ impl CurseForgeClient {
         }
 
         let response = self
-            .http
-            .get(self.url("/mods/search"))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .query(&params)
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("GET /mods/search", e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                "GET /mods/search",
+                self.http
+                    .get(self.url("/mods/search"))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json")
+                    .query(&params),
+            )
+            .await?;
         let payload: CfDataResponse<Vec<CfMod>> =
             Self::parse_json(response, "GET /mods/search").await?;
         Ok(payload.data.into_iter().map(CfMod::into_remote).collect())
@@ -225,16 +225,15 @@ impl CurseForgeClient {
         let context = format!("GET /mods/{mod_id}");
 
         let response = self
-            .http
-            .get(self.url(&format!("/mods/{mod_id}")))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&context, e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                &context,
+                self.http
+                    .get(self.url(&format!("/mods/{mod_id}")))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json"),
+            )
+            .await?;
         let payload: CfDataResponse<CfMod> = Self::parse_json(response, &context).await?;
         Ok(payload.data.into_remote())
     }
@@ -254,17 +253,16 @@ impl CurseForgeClient {
         }
 
         let response = self
-            .http
-            .post(self.url("/mods"))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .json(&json!({ "modIds": mod_ids }))
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("POST /mods", e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                "POST /mods",
+                self.http
+                    .post(self.url("/mods"))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json")
+                    .json(&json!({ "modIds": mod_ids })),
+            )
+            .await?;
         let payload: CfDataResponse<Vec<CfMod>> = Self::parse_json(response, "POST /mods").await?;
         Ok(payload.data.into_iter().map(CfMod::into_remote).collect())
     }
@@ -288,11 +286,7 @@ impl CurseForgeClient {
             req = req.query(&[("gameVersionTypeId", vt.to_string())]);
         }
 
-        let response = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&context, e))?;
-        let response = Self::check_response(response).await?;
+        let response = self.send(&context, req).await?;
         let payload: CfDataResponse<Vec<CfFile>> = Self::parse_json(response, &context).await?;
         Ok(payload
             .data
@@ -307,16 +301,15 @@ impl CurseForgeClient {
         let context = format!("GET /mods/{mod_id}/description");
 
         let response = self
-            .http
-            .get(self.url(&format!("/mods/{mod_id}/description")))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&context, e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                &context,
+                self.http
+                    .get(self.url(&format!("/mods/{mod_id}/description")))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json"),
+            )
+            .await?;
         let payload: CfDataResponse<Option<String>> = Self::parse_json(response, &context).await?;
         Ok(html_to_plain_text(&payload.data.unwrap_or_default()))
     }
@@ -331,16 +324,15 @@ impl CurseForgeClient {
         let context = format!("GET /mods/{mod_id}/files/{file_id}/changelog");
 
         let response = self
-            .http
-            .get(self.url(&format!("/mods/{mod_id}/files/{file_id}/changelog")))
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&context, e))?;
-
-        let response = Self::check_response(response).await?;
+            .send(
+                &context,
+                self.http
+                    .get(self.url(&format!("/mods/{mod_id}/files/{file_id}/changelog")))
+                    .timeout(API_REQUEST_TIMEOUT)
+                    .header("x-api-key", &self.api_key)
+                    .header("Accept", "application/json"),
+            )
+            .await?;
         let payload: CfDataResponse<Option<String>> = Self::parse_json(response, &context).await?;
         Ok(html_to_plain_text(&payload.data.unwrap_or_default()))
     }
@@ -360,6 +352,7 @@ impl CurseForgeClient {
             dest_path,
             DOWNLOAD_TIMEOUT,
             None,
+            ProviderKind::CurseForge,
             on_progress,
         )
         .await
@@ -602,7 +595,11 @@ struct CfFile {
     sortable_game_versions: Vec<CfSortableGameVersion>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     modules: Vec<CfModule>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    dependencies: Vec<CfFileDependency>,
 }
+
+const CF_REQUIRED_DEPENDENCY: i32 = 3;
 
 impl CfFile {
     fn into_remote(self, fallback_mod_id: Option<i64>) -> RemoteFile {
@@ -610,6 +607,16 @@ impl CfFile {
             .sortable_game_versions
             .into_iter()
             .filter_map(|s| s.game_version_type_id)
+            .collect();
+        let required_dependencies = self
+            .dependencies
+            .into_iter()
+            .filter(|d| d.relation_type == CF_REQUIRED_DEPENDENCY)
+            .filter_map(|d| {
+                d.mod_id
+                    .filter(|id| *id > 0)
+                    .map(RemoteDependency::curseforge_mod)
+            })
             .collect();
 
         RemoteFile {
@@ -636,8 +643,18 @@ impl CfFile {
                 })
                 .collect(),
             is_available: self.is_available.unwrap_or(true),
+            required_dependencies,
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFileDependency {
+    #[serde(default)]
+    mod_id: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    relation_type: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -785,5 +802,25 @@ mod tests {
         let null_text: CfDataResponse<Option<String>> =
             serde_json::from_str(r#"{"data": null}"#).unwrap();
         assert!(null_text.data.is_none());
+    }
+
+    #[test]
+    fn extracts_required_curseforge_dependencies() {
+        let json_str = r#"{
+            "id": 55,
+            "modId": 100,
+            "fileName": "Main-1.0.zip",
+            "releaseType": 1,
+            "dependencies": [
+                {"modId": 6273, "relationType": 3},
+                {"modId": 12, "relationType": 2},
+                {"modId": 99, "relationType": 1},
+                {"modId": null, "relationType": 3},
+                {"modId": 0, "relationType": 3}
+            ]
+        }"#;
+        let parsed: CfFile = serde_json::from_str(json_str).unwrap();
+        let remote = parsed.into_remote(Some(100));
+        assert_eq!(remote.required_curseforge_mod_ids(), vec![6273]);
     }
 }

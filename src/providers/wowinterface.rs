@@ -10,8 +10,8 @@ use serde::Deserialize;
 
 use crate::providers::curseforge::html_to_plain_text;
 use crate::providers::{
-    AddonScreenshot, ProviderError, ReleaseChannel, RemoteAddon, RemoteFile, check_http_response,
-    deserialize_null_default, download_file_with_progress, parse_json_response,
+    AddonScreenshot, ProviderError, ProviderKind, ReleaseChannel, RemoteAddon, RemoteFile,
+    deserialize_null_default, download_file_with_progress, parse_json_response, send_checked,
 };
 
 pub const WOWI_API_BASE_URL: &str = "https://api.mmoui.com/v4/game/WOW";
@@ -58,15 +58,15 @@ impl WoWInterfaceClient {
         }
 
         let url = format!("{}/filelist.json", self.base_url.trim_end_matches('/'));
-        let response = self
-            .http
-            .get(&url)
-            .timeout(FILELIST_TIMEOUT)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("GET WoWI /filelist.json", e))?;
-        let response = check_http_response(response).await?;
+        let response = send_checked(
+            ProviderKind::WoWInterface,
+            "GET WoWI /filelist.json",
+            self.http
+                .get(&url)
+                .timeout(FILELIST_TIMEOUT)
+                .header("Accept", "application/json"),
+        )
+        .await?;
         let text = response
             .text()
             .await
@@ -101,15 +101,15 @@ impl WoWInterfaceClient {
             "{}/filedetails/{id}.json",
             self.base_url.trim_end_matches('/')
         );
-        let response = self
-            .http
-            .get(&url)
-            .timeout(API_REQUEST_TIMEOUT)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&context, e))?;
-        let response = check_http_response(response).await?;
+        let response = send_checked(
+            ProviderKind::WoWInterface,
+            &context,
+            self.http
+                .get(&url)
+                .timeout(API_REQUEST_TIMEOUT)
+                .header("Accept", "application/json"),
+        )
+        .await?;
         let mut details: Vec<WowiDetailEntry> = parse_json_response(response, &context).await?;
         let detail = details
             .drain(..)
@@ -175,6 +175,7 @@ impl WoWInterfaceClient {
             dest_path,
             DOWNLOAD_TIMEOUT,
             None,
+            ProviderKind::WoWInterface,
             on_progress,
         )
         .await
@@ -282,6 +283,7 @@ impl WowiListEntry {
             game_version_type_ids: Vec::new(),
             modules: Vec::new(),
             is_available: true,
+            required_dependencies: Vec::new(),
         };
         RemoteAddon {
             provider: "wowinterface".to_string(),
@@ -390,6 +392,7 @@ impl WowiDetailEntry {
             game_version_type_ids: Vec::new(),
             modules: Vec::new(),
             is_available: true,
+            required_dependencies: Vec::new(),
         };
 
         let desc = self

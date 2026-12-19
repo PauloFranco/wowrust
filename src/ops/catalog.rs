@@ -5,6 +5,7 @@ use crate::ops::{AddonDetailData, non_empty_token, wowi_cache_path};
 use crate::paths::AppPaths;
 use crate::providers::curseforge::CurseForgeClient;
 use crate::providers::github::GitHubClient;
+use crate::providers::tukui::TukUiClient;
 use crate::providers::wago::WagoClient;
 use crate::providers::wowinterface::WoWInterfaceClient;
 use crate::providers::{ProviderKind, ReleaseChannel, RemoteAddon, SearchQuery};
@@ -63,6 +64,29 @@ pub async fn fetch_installed_addon_detail(
                 {
                     download_count = remote.download_count;
                     screenshots = remote.screenshots;
+                    if let Ok(sc_json) = serde_json::to_string(&screenshots) {
+                        let _ = db.update_addon_media(
+                            addon.id,
+                            remote.thumbnail_url.as_deref(),
+                            &sc_json,
+                        );
+                        addon.screenshots_json = sc_json;
+                    }
+                    if addon.thumbnail_url.is_none() {
+                        addon.thumbnail_url = remote.thumbnail_url;
+                    }
+                    description = desc;
+                    changelog = chg;
+                }
+            }
+            "tukui" => {
+                if let Ok(client) = TukUiClient::new()
+                    && let Ok((remote, desc, chg)) = client.get_addon_with_detail(ext_id).await
+                {
+                    download_count = remote.download_count;
+                    if !remote.screenshots.is_empty() {
+                        screenshots = remote.screenshots;
+                    }
                     if let Ok(sc_json) = serde_json::to_string(&screenshots) {
                         let _ = db.update_addon_media(
                             addon.id,
@@ -216,6 +240,24 @@ pub async fn fetch_remote_addon_detail(
                 changelog = chg;
             }
         }
+        "tukui" => {
+            if let Ok(client) = TukUiClient::new()
+                && let Ok((full, desc, chg)) =
+                    client.get_addon_with_detail(&remote.external_id).await
+            {
+                if !full.screenshots.is_empty() {
+                    screenshots = full.screenshots;
+                }
+                if thumbnail_url.is_none() {
+                    thumbnail_url = full.thumbnail_url;
+                }
+                if let Some(f) = full.latest_files.first() {
+                    version_label = Some(f.display_name.clone());
+                }
+                description = desc;
+                changelog = chg;
+            }
+        }
         "github" => {
             if let Ok(client) = GitHubClient::new(non_empty_token(&settings.github_token))
                 && let Ok((_, desc, chg)) = client
@@ -315,6 +357,18 @@ pub async fn search_addons(
         let client = WagoClient::new(&settings.wago_api_key).map_err(|e| e.to_string())?;
         return client
             .search(&query_text, &flavor, channel, sort_field)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    if kind == ProviderKind::TukUi {
+        let flavor = installation_id
+            .and_then(|id| db.get_installation(id).ok())
+            .map(|i| i.flavor)
+            .unwrap_or_else(|| "retail".to_string());
+        let client = TukUiClient::new().map_err(|e| e.to_string())?;
+        return client
+            .search(&query_text, &flavor, sort_field)
             .await
             .map_err(|e| e.to_string());
     }

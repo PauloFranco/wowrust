@@ -7,8 +7,8 @@ use reqwest::Client;
 use serde::Deserialize;
 
 use crate::providers::{
-    ProviderError, ReleaseChannel, RemoteAddon, RemoteFile, check_http_response,
-    deserialize_null_default, download_file_with_progress, parse_json_response,
+    ProviderError, ProviderKind, ReleaseChannel, RemoteAddon, RemoteFile, deserialize_null_default,
+    download_file_with_progress, parse_json_response, send_checked,
 };
 use crate::wow::toc;
 
@@ -72,11 +72,15 @@ impl GitHubClient {
         let rel_req = self.apply_headers(self.http.get(&releases_url).timeout(API_REQUEST_TIMEOUT));
         let repo_req = self.apply_headers(self.http.get(&repo_url).timeout(API_REQUEST_TIMEOUT));
 
-        let (rel_res, repo_res) = tokio::join!(rel_req.send(), repo_req.send());
+        let rel_fut = send_checked(
+            ProviderKind::GitHub,
+            format!("GET /repos/{slug}/releases"),
+            rel_req,
+        );
+        let repo_fut = repo_req.send();
+        let (rel_res, repo_res) = tokio::join!(rel_fut, repo_fut);
 
-        let rel_resp = rel_res
-            .map_err(|e| ProviderError::from_reqwest(format!("GET /repos/{slug}/releases"), e))?;
-        let rel_resp = check_http_response(rel_resp).await?;
+        let rel_resp = rel_res?;
         let releases: Vec<GhRelease> =
             parse_json_response(rel_resp, &format!("GET /repos/{slug}/releases")).await?;
 
@@ -166,6 +170,7 @@ impl GitHubClient {
             game_version_type_ids: Vec::new(),
             modules: Vec::new(),
             is_available: true,
+            required_dependencies: Vec::new(),
         };
 
         let changelog = chosen_release
@@ -216,6 +221,7 @@ impl GitHubClient {
             dest_path,
             DOWNLOAD_TIMEOUT,
             auth_ref,
+            ProviderKind::GitHub,
             on_progress,
         )
         .await
