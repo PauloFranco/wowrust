@@ -78,7 +78,16 @@ pub async fn scan_installation(
 
     let scanned = fingerprint::scan_addons_dir(Path::new(&installation.addons_path), &cached_sigs)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            crate::logging::error(
+                "scan",
+                format!(
+                    "Failed to scan AddOns directory '{}': {e}",
+                    installation.addons_path
+                ),
+            );
+            e.to_string()
+        })?;
 
     let mut matched_groups: BTreeMap<String, Vec<&ScannedFolder>> = BTreeMap::new();
     let mut matched_files: HashMap<String, RemoteFile> = HashMap::new();
@@ -883,15 +892,28 @@ pub async fn scan_installation(
         .map_err(|e| e.to_string())?;
 
     let summary = match provider_note {
-        Some(note) => format!(
-            "Scanned {} folders ({matched_count} matched). {note}",
-            scanned.len()
-        ),
-        None => format!(
-            "Scanned {} folders into {} addons ({matched_count} matched, {updates_count} updates available).",
-            scanned.len(),
-            active_primary_folders.len()
-        ),
+        Some(note) => {
+            crate::logging::warn(
+                "scan",
+                format!(
+                    "Scan for '{}' ({}) completed with warnings: {note}",
+                    installation.name, installation.addons_path
+                ),
+            );
+            format!(
+                "Scanned {} folders ({matched_count} matched). {note}",
+                scanned.len()
+            )
+        }
+        None => {
+            let msg = format!(
+                "Scanned {} folders into {} addons ({matched_count} matched, {updates_count} updates available).",
+                scanned.len(),
+                active_primary_folders.len()
+            );
+            crate::logging::info("scan", format!("Scan for '{}': {msg}", installation.name));
+            msg
+        }
     };
     let _ = db.record_activity(
         installation_id,

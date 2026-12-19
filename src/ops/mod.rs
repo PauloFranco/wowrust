@@ -9,9 +9,10 @@ pub mod watch;
 use std::path::{Path, PathBuf};
 
 use crate::db::{
-    AddonActivity, AppSettingsSnapshot, Database, InstalledAddon, UpsertInstallation,
-    WowInstallation,
+    AddonActivity, AppSettingsSnapshot, CustomWowPath, Database, InstalledAddon,
+    UpsertInstallation, WowInstallation,
 };
+use crate::logging;
 use crate::paths::AppPaths;
 use crate::providers::curseforge::CurseForgeClient;
 use crate::providers::{AddonScreenshot, GameVersionType, ReleaseChannel, RemoteAddon, RemoteFile};
@@ -113,6 +114,7 @@ fn format_bytes(bytes: u64) -> String {
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
     pub installations: Vec<WowInstallation>,
+    pub custom_wow_paths: Vec<CustomWowPath>,
     pub active_installation_id: Option<i64>,
     pub addons: Vec<InstalledAddon>,
     pub activities: Vec<AddonActivity>,
@@ -328,9 +330,11 @@ pub async fn load_snapshot(
         Vec::new()
     };
     let activities = db.list_activities(100).map_err(|e| e.to_string())?;
+    let custom_wow_paths = db.list_custom_wow_paths().map_err(|e| e.to_string())?;
 
     Ok(AppSnapshot {
         installations,
+        custom_wow_paths,
         active_installation_id: chosen_id,
         addons,
         activities,
@@ -344,11 +348,34 @@ async fn detect_and_sync_inner(
     settings: &AppSettingsSnapshot,
 ) -> Result<usize, String> {
     let configured_path = Path::new(settings.wow_base_path.trim());
-    let mut detected =
+    let mut auto_detected =
         detector::detect_installations(configured_path).map_err(|e| e.to_string())?;
-    if detected.is_empty() {
-        detected = detector::detect_default_installations().map_err(|e| e.to_string())?;
+    if auto_detected.is_empty() {
+        auto_detected = detector::detect_default_installations().map_err(|e| e.to_string())?;
     }
+
+    let custom_entries = db.list_custom_wow_paths().map_err(|e| e.to_string())?;
+    let mut custom_detected = Vec::new();
+    for entry in &custom_entries {
+        match detector::resolve_custom_path(Path::new(&entry.path)) {
+            Ok(found) => {
+                for inst in found {
+                    custom_detected.push((inst, entry.path.clone()));
+                }
+            }
+            Err(err) => {
+                logging::warn(
+                    "detector",
+                    format!(
+                        "Custom WoW folder '{}' is invalid or unavailable: {err}",
+                        entry.path
+                    ),
+                );
+            }
+        }
+    }
+
+    let merged = detector::merge_and_deduplicate_installations(auto_detected, custom_detected);
 
     let client = if !settings.curseforge_api_key.trim().is_empty() {
         CurseForgeClient::new(&settings.curseforge_api_key).ok()
@@ -360,7 +387,7 @@ async fn detect_and_sync_inner(
         None => Vec::new(),
     };
 
-    for item in &detected {
+    for (item, is_custom, custom_source_path) in &merged {
         let vt_id = match_version_type_id(&item.flavor, &vt_list);
         db.upsert_installation(&UpsertInstallation {
             name: item.name.clone(),
@@ -371,11 +398,23 @@ async fn detect_and_sync_inner(
             game_version: item.game_version.clone(),
             curseforge_game_version_type_id: vt_id,
             is_sandbox: false,
+            is_custom: *is_custom,
+            custom_source_path: custom_source_path.clone(),
         })
         .map_err(|e| e.to_string())?;
     }
 
-    Ok(detected.len())
+    let auto_count = merged.iter().filter(|(_, is_c, _)| !*is_c).count();
+    let custom_count = merged.len().saturating_sub(auto_count);
+    logging::info(
+        "detector",
+        format!(
+            "Synced {} WoW installation(s) ({auto_count} auto-detected, {custom_count} custom).",
+            merged.len()
+        ),
+    );
+
+    Ok(merged.len())
 }
 
 pub async fn detect_clients(
@@ -390,11 +429,117 @@ pub async fn detect_clients(
         format!("Detected {count} World of Warcraft installation(s).")
     } else {
         format!(
-            "No WoW installations found at '{}'. Check Settings path.",
+            "No WoW installations found at '{}'. Check Settings path or add a custom folder.",
             settings.wow_base_path
         )
     });
     Ok(snap)
+}
+
+pub async fn add_custom_wow_folder(
+    paths: AppPaths,
+    raw_path: String,
+    active_id: Option<i64>,
+) -> Result<AppSnapshot, String> {
+    let trimmed = raw_path.trim().trim_matches('"').to_string();
+    let resolved = detector::resolve_custom_path(Path::new(&trimmed)).map_err(|e| {
+        logging::warn(
+            "custom_folder",
+            format!("Rejected custom WoW folder '{trimmed}': {e}"),
+        );
+        e.to_string()
+    })?;
+
+    let db = Database::open(&paths.db_path).map_err(|e| e.to_string())?;
+    let existing_installs = db.list_installations().map_err(|e| e.to_string())?;
+    let existing_keys: std::collections::HashSet<String> = existing_installs
+        .iter()
+        .map(|i| detector::normalize_path_key(Path::new(&i.addons_path)))
+        .collect();
+
+    let new_items: Vec<_> = resolved
+        .iter()
+        .filter(|inst| !existing_keys.contains(&detector::normalize_path_key(&inst.addons_path)))
+        .collect();
+
+    if new_items.is_empty() {
+        let mut snap = load_snapshot(&paths, active_id, false).await?;
+        snap.message = Some(format!(
+            "All WoW client(s) under '{trimmed}' are already tracked."
+        ));
+        return Ok(snap);
+    }
+
+    let label = new_items
+        .first()
+        .map(|i| i.name.as_str())
+        .filter(|n| !n.is_empty());
+    let stored_path = detector::strip_verbatim_prefix(PathBuf::from(&trimmed))
+        .to_string_lossy()
+        .into_owned();
+    db.add_custom_wow_path(&stored_path, label)
+        .map_err(|e| e.to_string())?;
+
+    let settings = db.load_settings().map_err(|e| e.to_string())?;
+    detect_and_sync_inner(&db, &settings).await?;
+
+    let added_key = detector::normalize_path_key(&new_items[0].addons_path);
+    let updated_installs = db.list_installations().map_err(|e| e.to_string())?;
+    let select_id = updated_installs
+        .iter()
+        .find(|i| detector::normalize_path_key(Path::new(&i.addons_path)) == added_key)
+        .map(|i| i.id)
+        .or(active_id);
+
+    logging::info(
+        "custom_folder",
+        format!(
+            "Added custom WoW folder '{stored_path}' ({} new installation(s)).",
+            new_items.len()
+        ),
+    );
+
+    let mut snap = load_snapshot(&paths, select_id, false).await?;
+    snap.message = Some(format!(
+        "Added {} custom WoW installation(s) from '{stored_path}'.",
+        new_items.len()
+    ));
+    Ok(snap)
+}
+
+pub async fn remove_custom_wow_folder(
+    paths: AppPaths,
+    source_path: String,
+    active_id: Option<i64>,
+) -> Result<AppSnapshot, String> {
+    let db = Database::open(&paths.db_path).map_err(|e| e.to_string())?;
+    let removed_installs = db
+        .delete_installations_by_custom_source(&source_path)
+        .map_err(|e| e.to_string())?;
+    db.remove_custom_wow_path(&source_path)
+        .map_err(|e| e.to_string())?;
+
+    logging::info(
+        "custom_folder",
+        format!(
+            "Removed custom WoW folder tracking entry '{source_path}' ({removed_installs} installation row(s); game files untouched)."
+        ),
+    );
+
+    let mut snap = load_snapshot(&paths, active_id, false).await?;
+    snap.message = Some(format!(
+        "Removed custom folder '{source_path}' from WowRust (no game files deleted)."
+    ));
+    Ok(snap)
+}
+
+pub async fn browse_for_wow_folder() -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        detector::pick_folder_dialog("Select World of Warcraft root, flavor, or AddOns folder")
+            .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("Folder picker task failed: {e}"))?
 }
 
 #[cfg(test)]

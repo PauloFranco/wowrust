@@ -5,6 +5,7 @@ pub mod client_icon;
 pub mod detector;
 pub mod fingerprint;
 pub mod installer;
+pub mod process;
 pub mod toc;
 
 use thiserror::Error;
@@ -19,6 +20,8 @@ pub enum WowError {
     InvalidArchive(String),
     #[error("Invalid path: {0}")]
     InvalidPath(String),
+    #[error("File or folder is locked: {0}")]
+    LockedFile(String),
     #[error("Parse error: {0}")]
     Parse(String),
     #[error("Not found: {0}")]

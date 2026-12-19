@@ -95,6 +95,10 @@ where
 
     let downloaded_zip = loop {
         if cancel_flag.load(Ordering::Relaxed) {
+            crate::logging::info(
+                "watch",
+                format!("Manual download watch cancelled for '{}'.", remote.name),
+            );
             return Err("MANUAL_WATCH_CANCELLED".to_string());
         }
         let now = SystemTime::now();
@@ -126,6 +130,14 @@ where
         }
 
         if now >= deadline {
+            crate::logging::warn(
+                "watch",
+                format!(
+                    "Timed out waiting for '{}' in '{}'.",
+                    file.file_name,
+                    downloads_dir.display()
+                ),
+            );
             return Err(format!(
                 "Timed out waiting for '{}' in {}. Save it in your browser and retry if needed.",
                 file.file_name,
@@ -150,6 +162,13 @@ where
     .await
     .map_err(|e| {
         let msg = e.to_string();
+        crate::logging::error(
+            "watch",
+            format!(
+                "Manual install extraction failed for '{}' into '{}': {msg}",
+                remote.name, installation.addons_path
+            ),
+        );
         let _ = db.record_activity(
             installation_id,
             existing.as_ref().map(|a| a.id),

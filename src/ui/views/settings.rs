@@ -141,32 +141,105 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
     );
 
     let mut installs_col = column![].spacing(6);
+    let mut active_custom_sources = std::collections::HashSet::new();
     for inst in &app.installations {
+        let mut badges = row![
+            text(format_client_label(inst))
+                .size(14)
+                .color(palette.text_primary),
+            container(text(&inst.flavor).size(10))
+                .padding([2, 6])
+                .style(theme::badge_style(if inst.is_sandbox {
+                    theme::ACCENT_GOLD
+                } else {
+                    palette.accent
+                })),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        if inst.is_custom {
+            badges = badges.push(
+                container(text("Custom").size(10))
+                    .padding([2, 6])
+                    .style(theme::badge_style(theme::ACCENT_GOLD)),
+            );
+        }
+
+        let mut row_content = row![
+            image(app.client_icon_handle(inst)).width(26).height(26),
+            column![
+                badges,
+                text(&inst.addons_path).size(11).color(palette.text_muted),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            text(inst.game_version.as_deref().unwrap_or("-"))
+                .size(12)
+                .color(palette.text_muted),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center);
+
+        if inst.is_custom {
+            let source_key = inst
+                .custom_source_path
+                .clone()
+                .unwrap_or_else(|| inst.root_path.clone());
+            active_custom_sources.insert(source_key.clone());
+            row_content = row_content.push(wc_text_button(
+                "Remove",
+                WcButtonTone::Iron,
+                is_busy,
+                (!is_busy).then_some(Message::RemoveCustomWowFolderClicked(source_key)),
+                [5, 10],
+                11,
+            ));
+        }
+
+        installs_col = installs_col.push(ornate::wrap_ornate(
+            container(row_content).width(Length::Fill).padding(10),
+            OrnateKind::WoodBar,
+            palette,
+            Length::Fill,
+        ));
+    }
+
+    for custom in &app.custom_wow_paths {
+        if active_custom_sources.contains(&custom.path) {
+            continue;
+        }
         installs_col = installs_col.push(ornate::wrap_ornate(
             container(
                 row![
-                    image(app.client_icon_handle(inst)).width(26).height(26),
+                    icons::icon(Icon::AlertTriangle, 18.0, theme::ACCENT_GOLD),
                     column![
                         row![
-                            text(format_client_label(inst))
+                            text(custom.label.as_deref().unwrap_or("Custom WoW Folder"))
                                 .size(14)
                                 .color(palette.text_primary),
-                            container(text(&inst.flavor).size(10))
+                            container(text("Custom").size(10))
                                 .padding([2, 6])
-                                .style(theme::badge_style(if inst.is_sandbox {
-                                    theme::ACCENT_GOLD
-                                } else {
-                                    palette.accent
-                                })),
+                                .style(theme::badge_style(theme::ACCENT_GOLD)),
+                            container(text("Unavailable").size(10))
+                                .padding([2, 6])
+                                .style(theme::badge_style(theme::ACCENT_CRIMSON)),
                         ]
-                        .spacing(8),
-                        text(&inst.addons_path).size(11).color(palette.text_muted),
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                        text(&custom.path).size(11).color(palette.text_muted),
                     ]
                     .spacing(3)
                     .width(Length::Fill),
-                    text(inst.game_version.as_deref().unwrap_or("-"))
-                        .size(12)
-                        .color(palette.text_muted),
+                    wc_text_button(
+                        "Remove",
+                        WcButtonTone::Iron,
+                        is_busy,
+                        (!is_busy)
+                            .then_some(Message::RemoveCustomWowFolderClicked(custom.path.clone(),)),
+                        [5, 10],
+                        11,
+                    ),
                 ]
                 .spacing(10)
                 .align_y(Vertical::Center),
@@ -330,14 +403,25 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
         Length::Fill,
     );
 
+    let add_custom_disabled = is_busy || app.custom_wow_path_input.trim().is_empty();
+    let browse_disabled = is_busy || app.browsing_custom_folder;
+
     let clients_card = ornate::wrap_ornate(
         container(
             column![
                 row![
-                    text("Detected WoW Installations")
+                    text("Detected WoW Installations & Diagnostics")
                         .size(16)
                         .color(palette.text_primary),
                     space().width(Length::Fill),
+                    wc_text_button(
+                        "Open Logs Folder",
+                        WcButtonTone::Iron,
+                        false,
+                        Some(Message::OpenLogsFolder),
+                        [7, 12],
+                        12,
+                    ),
                     wc_text_button(
                         "Re-Detect Clients",
                         WcButtonTone::Bronze,
@@ -352,6 +436,50 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
                 text(format!("App Data Folder: {}", app.paths.data_dir.display()))
                     .size(11)
                     .color(palette.text_muted),
+                text(format!("Logs Folder: {}", app.paths.logs_dir.display()))
+                    .size(11)
+                    .color(palette.text_muted),
+                column![
+                    text("Add Custom WoW Folder (root with .build.info, flavor folder like _retail_, or Interface\\AddOns)")
+                        .size(12)
+                        .color(palette.text_muted),
+                    row![
+                        text_input(
+                            r"D:\Games\World of Warcraft or _retail_ or Interface\AddOns",
+                            &app.custom_wow_path_input,
+                        )
+                        .on_input(Message::CustomWowPathInputChanged)
+                        .padding(8)
+                        .width(Length::Fill)
+                        .style(theme::dark_input(palette)),
+                        wc_text_button(
+                            if app.browsing_custom_folder {
+                                "Browsing..."
+                            } else {
+                                "Browse"
+                            },
+                            WcButtonTone::Iron,
+                            browse_disabled,
+                            (!browse_disabled).then_some(Message::BrowseCustomWowFolderClicked),
+                            [8, 12],
+                            12,
+                        ),
+                        wc_text_button(
+                            "Add Folder",
+                            WcButtonTone::Blue,
+                            add_custom_disabled,
+                            (!add_custom_disabled).then_some(Message::AddCustomWowFolderClicked),
+                            [8, 14],
+                            12,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                    text("Removing a custom folder only removes it from WowRust tracking — game files on disk are never deleted.")
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(5),
                 installs_col,
             ]
             .spacing(10),
