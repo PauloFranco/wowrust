@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod install;
+pub mod matching;
 pub mod profile;
 pub mod scan;
 pub mod update;
