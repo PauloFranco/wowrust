@@ -28,7 +28,7 @@ impl GitHubClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.7.0")
+            .user_agent(concat!("WowRust/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing GitHub HTTP client", err))?;
         let cleaned_token = token
@@ -69,15 +69,13 @@ impl GitHubClient {
         );
         let repo_url = format!("{}/repos/{slug}", self.base_url.trim_end_matches('/'));
 
-        let rel_req = self
-            .apply_headers(self.http.get(&releases_url).timeout(API_REQUEST_TIMEOUT));
-        let repo_req = self
-            .apply_headers(self.http.get(&repo_url).timeout(API_REQUEST_TIMEOUT));
+        let rel_req = self.apply_headers(self.http.get(&releases_url).timeout(API_REQUEST_TIMEOUT));
+        let repo_req = self.apply_headers(self.http.get(&repo_url).timeout(API_REQUEST_TIMEOUT));
 
         let (rel_res, repo_res) = tokio::join!(rel_req.send(), repo_req.send());
 
         let rel_resp = rel_res
-            .map_err(|e| ProviderError::from_reqwest(&format!("GET /repos/{slug}/releases"), e))?;
+            .map_err(|e| ProviderError::from_reqwest(format!("GET /repos/{slug}/releases"), e))?;
         let rel_resp = check_http_response(rel_resp).await?;
         let releases: Vec<GhRelease> =
             parse_json_response(rel_resp, &format!("GET /repos/{slug}/releases")).await?;
@@ -110,11 +108,16 @@ impl GitHubClient {
                 .find(|r| select_github_zip_asset(&r.assets, flavor).is_some()),
         }
         .ok_or_else(|| {
-            ProviderError::NotFound(format!("No downloadable .zip release asset found for {slug}"))
+            ProviderError::NotFound(format!(
+                "No downloadable .zip release asset found for {slug}"
+            ))
         })?;
 
         let asset = select_github_zip_asset(&chosen_release.assets, flavor).ok_or_else(|| {
-            ProviderError::NotFound(format!("No .zip asset in release {}", chosen_release.tag_name))
+            ProviderError::NotFound(format!(
+                "No .zip asset in release {}",
+                chosen_release.tag_name
+            ))
         })?;
 
         let (owner_fallback, name_fallback) = slug.split_once('/').unwrap_or(("", &slug));
@@ -265,7 +268,9 @@ pub fn select_github_zip_asset<'a>(assets: &'a [GhAsset], flavor: &str) -> Optio
                     }
                 }
                 "classic" => {
-                    if lower.contains("mists") || lower.contains("cata") || lower.contains("classic")
+                    if lower.contains("mists")
+                        || lower.contains("cata")
+                        || lower.contains("classic")
                     {
                         score += 40;
                     }
@@ -358,7 +363,9 @@ mod tests {
             GitHubClient::parse_repo_slug("Polestar-Guides/polestar"),
             Some("Polestar-Guides/polestar".to_string())
         );
-        assert!(GitHubClient::parse_repo_slug("https://www.curseforge.com/wow/addons/foo").is_none());
+        assert!(
+            GitHubClient::parse_repo_slug("https://www.curseforge.com/wow/addons/foo").is_none()
+        );
     }
 
     #[test]

@@ -52,7 +52,7 @@ impl CurseForgeClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.7.0")
+            .user_agent(concat!("WowRust/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing HTTP client", err))?;
         Ok(Self {
@@ -265,8 +265,7 @@ impl CurseForgeClient {
             .map_err(|e| ProviderError::from_reqwest("POST /mods", e))?;
 
         let response = Self::check_response(response).await?;
-        let payload: CfDataResponse<Vec<CfMod>> =
-            Self::parse_json(response, "POST /mods").await?;
+        let payload: CfDataResponse<Vec<CfMod>> = Self::parse_json(response, "POST /mods").await?;
         Ok(payload.data.into_iter().map(CfMod::into_remote).collect())
     }
 
@@ -346,11 +345,6 @@ impl CurseForgeClient {
         Ok(html_to_plain_text(&payload.data.unwrap_or_default()))
     }
 
-    pub async fn download_zip(&self, url: &str, dest_path: &Path) -> Result<(), ProviderError> {
-        self.download_zip_with_progress(url, dest_path, |_, _| {})
-            .await
-    }
-
     pub async fn download_zip_with_progress<F>(
         &self,
         url: &str,
@@ -360,8 +354,15 @@ impl CurseForgeClient {
     where
         F: FnMut(u64, Option<u64>),
     {
-        download_file_with_progress(&self.http, url, dest_path, DOWNLOAD_TIMEOUT, None, on_progress)
-            .await
+        download_file_with_progress(
+            &self.http,
+            url,
+            dest_path,
+            DOWNLOAD_TIMEOUT,
+            None,
+            on_progress,
+        )
+        .await
     }
 }
 

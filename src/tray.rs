@@ -142,20 +142,32 @@ fn rounded_box_sdf(px: f32, py: f32, cx: f32, cy: f32, half_w: f32, half_h: f32,
     outside + inside - r
 }
 
-fn draw_badge_pill(
-    rgba: &mut image::RgbaImage,
+struct BadgePillLayout {
     bx0: i32,
     by0: i32,
     bx1: i32,
     by1: i32,
     border_thickness: f32,
-    chars: &[char],
     glyph_w: i32,
     glyph_h: i32,
     scale: i32,
     gap: i32,
     use_compact: bool,
-) {
+}
+
+fn draw_badge_pill(rgba: &mut image::RgbaImage, layout: &BadgePillLayout, chars: &[char]) {
+    let BadgePillLayout {
+        bx0,
+        by0,
+        bx1,
+        by1,
+        border_thickness,
+        glyph_w,
+        glyph_h,
+        scale,
+        gap,
+        use_compact,
+    } = *layout;
     let s = rgba.width() as i32;
     let cx = (bx0 + bx1) as f32 * 0.5;
     let cy = (by0 + by1) as f32 * 0.5;
@@ -281,17 +293,19 @@ pub fn render_badged_rgba(base_png: &[u8], size: u32, count: usize) -> Option<Ve
 
     draw_badge_pill(
         &mut rgba,
-        bx0,
-        by0,
-        bx1,
-        by1,
-        border_thickness,
+        &BadgePillLayout {
+            bx0,
+            by0,
+            bx1,
+            by1,
+            border_thickness,
+            glyph_w,
+            glyph_h,
+            scale,
+            gap,
+            use_compact,
+        },
         &chars,
-        glyph_w,
-        glyph_h,
-        scale,
-        gap,
-        use_compact,
     );
 
     Some(rgba.into_raw())
@@ -326,17 +340,19 @@ pub fn render_overlay_badge_rgba(size: u32, count: usize) -> Vec<u8> {
 
     draw_badge_pill(
         &mut rgba,
-        bx0,
-        by0,
-        bx1,
-        by1,
-        1.5,
+        &BadgePillLayout {
+            bx0,
+            by0,
+            bx1,
+            by1,
+            border_thickness: 1.5,
+            glyph_w,
+            glyph_h,
+            scale,
+            gap,
+            use_compact,
+        },
         &chars,
-        glyph_w,
-        glyph_h,
-        scale,
-        gap,
-        use_compact,
     );
 
     rgba.into_raw()
@@ -379,10 +395,8 @@ mod win {
     const SHOW_EVENT_NAME: &str = "Local\\WowRustShowWindowEvent\0";
     const WM_UPDATE_BADGE: u32 = 0x0400 + 1;
 
-    pub const CLSID_TASKBAR_LIST: GUID =
-        GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
-    pub const IID_ITASKBAR_LIST3: GUID =
-        GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
+    pub const CLSID_TASKBAR_LIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
+    pub const IID_ITASKBAR_LIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
 
     #[repr(C)]
     pub struct ITaskbarList3Vtbl {
@@ -476,12 +490,7 @@ mod win {
                         let desc: Vec<u16> = format!("{count} addon update(s) available\0")
                             .encode_utf16()
                             .collect();
-                        let _ = ((*vtbl).set_overlay_icon)(
-                            ptr,
-                            hwnd as HWND,
-                            hicon,
-                            desc.as_ptr(),
-                        );
+                        let _ = ((*vtbl).set_overlay_icon)(ptr, hwnd as HWND, hicon, desc.as_ptr());
                         DestroyIcon(hicon);
                     }
                 }
@@ -668,7 +677,10 @@ mod tests {
 
         let rgba = render_overlay_badge_rgba(32, 1);
         let center_offset = ((16 * 32) + 16) * 4;
-        assert_eq!(&rgba[center_offset..center_offset + 4], &[255, 255, 255, 255]);
+        assert_eq!(
+            &rgba[center_offset..center_offset + 4],
+            &[255, 255, 255, 255]
+        );
 
         #[cfg(windows)]
         unsafe {
@@ -689,7 +701,10 @@ mod tests {
                 32,
                 0,
             );
-            assert!(!hicon.is_null(), "CreateIconFromResourceEx should accept overlay PNG");
+            assert!(
+                !hicon.is_null(),
+                "CreateIconFromResourceEx should accept overlay PNG"
+            );
             DestroyIcon(hicon);
 
             let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
@@ -701,11 +716,17 @@ mod tests {
                 &win::IID_ITASKBAR_LIST3,
                 &mut ptr,
             );
-            assert!(hr >= 0 && !ptr.is_null(), "CoCreateInstance(ITaskbarList3) failed: hr={hr:#x}");
+            assert!(
+                hr >= 0 && !ptr.is_null(),
+                "CoCreateInstance(ITaskbarList3) failed: hr={hr:#x}"
+            );
             let tb = ptr as *mut win::ITaskbarList3;
             let vtbl = (*tb).lp_vtbl;
             let hr_init = ((*vtbl).hr_init)(ptr);
-            assert!(hr_init >= 0, "ITaskbarList3::HrInit failed: hr={hr_init:#x}");
+            assert!(
+                hr_init >= 0,
+                "ITaskbarList3::HrInit failed: hr={hr_init:#x}"
+            );
             let _ = ((*vtbl).release)(ptr);
         }
     }

@@ -14,16 +14,11 @@ pub enum Icon {
     GitHub,
     WoWInterface,
     Download,
-    Refresh,
-    Scan,
     Grid,
     List,
     Search,
-    FolderOpen,
     Sparkle,
     EyeOff,
-    Eye,
-    Trash,
     CircleArrowDown,
     CheckCircle,
     AlertTriangle,
@@ -47,25 +42,15 @@ const SVG_WOWI: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5L12 16l4.5-4.5"/><path d="M4.5 17.5v1.8A1.7 1.7 0 0 0 6.2 21h11.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/></svg>"##;
 
-const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.5-4.6L3.5 8.5"/><path d="M3.5 4.5v4h4"/><path d="M4 13a8 8 0 0 0 14.5 4.6l2-2.1"/><path d="M20.5 19.5v-4h-4"/></svg>"##;
-
-const SVG_SCAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8"/><path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8"/><path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16"/><path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><line x1="6" y1="12" x2="18" y2="12"/></svg>"##;
-
 const SVG_GRID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>"##;
 
 const SVG_LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg>"##;
 
 const SVG_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.8"/><line x1="20.2" y1="20.2" x2="15.8" y2="15.8"/></svg>"##;
 
-const SVG_FOLDER_OPEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2H19.5A1.5 1.5 0 0 1 21 9.5v8.8a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 18.3V7.5z"/></svg>"##;
-
 const SVG_SPARKLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 1.8l2.2 6.8L21 10.8l-6.8 2.2L12 19.8l-2.2-6.8L3 10.8l6.8-2.2L12 1.8z"/><circle cx="12" cy="10.8" r="2.1" fill="#1E1438"/></svg>"##;
 
 const SVG_EYE_OFF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 5.1A10.4 10.4 0 0 1 12 4.9c6.2 0 9.8 7.1 9.8 7.1a16.8 16.8 0 0 1-3.9 5.1"/><path d="M14.1 14.1a3 3 0 0 1-4.2-4.2"/><path d="M17.3 17.3A10.4 10.4 0 0 1 12 19.1c-6.2 0-9.8-7.1-9.8-7.1a17.4 17.4 0 0 1 4.5-5.3"/><line x1="3" y1="3" x2="21" y2="21"/></svg>"##;
-
-const SVG_EYE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 12S5.8 4.9 12 4.9 21.8 12 21.8 12 18.2 19.1 12 19.1 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3"/></svg>"##;
-
-const SVG_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 5.5 6 20.5 6"/><path d="M18.5 6l-1 13.4a1.8 1.8 0 0 1-1.8 1.6H8.3a1.8 1.8 0 0 1-1.8-1.6L5.5 6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><line x1="10" y1="10.5" x2="10" y2="16.5"/><line x1="14" y1="10.5" x2="14" y2="16.5"/></svg>"##;
 
 const SVG_CIRCLE_ARROW_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2" fill="#FFFFFF" fill-opacity="0.16"/><path d="M12 7.5v8.2"/><path d="M8.5 12.6L12 16.1l3.5-3.5"/></svg>"##;
 
@@ -85,16 +70,11 @@ impl Icon {
             Self::GitHub => SVG_GITHUB,
             Self::WoWInterface => SVG_WOWI,
             Self::Download => SVG_DOWNLOAD,
-            Self::Refresh => SVG_REFRESH,
-            Self::Scan => SVG_SCAN,
             Self::Grid => SVG_GRID,
             Self::List => SVG_LIST,
             Self::Search => SVG_SEARCH,
-            Self::FolderOpen => SVG_FOLDER_OPEN,
             Self::Sparkle => SVG_SPARKLE,
             Self::EyeOff => SVG_EYE_OFF,
-            Self::Eye => SVG_EYE,
-            Self::Trash => SVG_TRASH,
             Self::CircleArrowDown => SVG_CIRCLE_ARROW_DOWN,
             Self::CheckCircle => SVG_CHECK_CIRCLE,
             Self::AlertTriangle => SVG_ALERT_TRIANGLE,

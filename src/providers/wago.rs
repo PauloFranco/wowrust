@@ -39,7 +39,7 @@ impl WagoClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.7.0")
+            .user_agent(concat!("WowRust/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing Wago HTTP client", err))?;
         Ok(Self {
@@ -61,11 +61,7 @@ impl WagoClient {
         format!("{}{}", self.base_url.trim_end_matches('/'), path)
     }
 
-    fn apply_auth(
-        &self,
-        req: reqwest::RequestBuilder,
-        key: &str,
-    ) -> reqwest::RequestBuilder {
+    fn apply_auth(&self, req: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
         req.bearer_auth(key).header("Accept", "application/json")
     }
 
@@ -138,7 +134,7 @@ impl WagoClient {
             .collect();
 
         match sort_field {
-            6 => results.sort_by(|a, b| b.download_count.cmp(&a.download_count)),
+            6 => results.sort_by_key(|a| std::cmp::Reverse(a.download_count)),
             4 => results.sort_by(|a, b| {
                 a.name
                     .to_ascii_lowercase()
@@ -341,10 +337,7 @@ pub fn wago_stability(channel: ReleaseChannel) -> &'static str {
 pub fn append_token_query(url: &str, token: &str) -> String {
     let trimmed_url = url.trim();
     let trimmed_token = token.trim();
-    if trimmed_token.is_empty()
-        || trimmed_url.contains("token=")
-        || trimmed_url.is_empty()
-    {
+    if trimmed_token.is_empty() || trimmed_url.contains("token=") || trimmed_url.is_empty() {
         return trimmed_url.to_owned();
     }
     let sep = if trimmed_url.contains('?') { '&' } else { '?' };
@@ -427,8 +420,6 @@ pub struct WagoScanAddon {
     pub cf: Option<String>,
     #[serde(default)]
     pub wago: Option<String>,
-    #[serde(default)]
-    pub wowi: Option<String>,
     #[serde(default)]
     pub matched_release: Option<WagoScanRelease>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -594,7 +585,7 @@ pub fn select_release_for_channel(
     if let Some(ref rel) = map.alpha {
         entries.push((rel, ReleaseChannel::Alpha, release_to_id(rel)));
     }
-    entries.sort_by(|a, b| b.2.cmp(&a.2));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     entries
         .iter()
@@ -619,7 +610,7 @@ fn collect_ordered_files(
     if let Some(ref rel) = map.alpha {
         pairs.push((rel, ReleaseChannel::Alpha));
     }
-    pairs.sort_by(|a, b| release_to_id(b.0).cmp(&release_to_id(a.0)));
+    pairs.sort_by_key(|a| std::cmp::Reverse(release_to_id(a.0)));
 
     let preferred_ch = select_release_for_channel(map, channel).map(|(_, ch)| ch);
     let mut files = Vec::new();
@@ -685,11 +676,7 @@ pub fn scan_addon_to_remote(addon: &WagoScanAddon, channel: ReleaseChannel) -> R
 
 pub fn scan_matched_file(addon: &WagoScanAddon) -> Option<RemoteFile> {
     addon.matched_release.as_ref().map(|rel| {
-        release_to_remote_file(
-            fnv1a_positive_i64(&addon.id),
-            rel,
-            ReleaseChannel::Release,
-        )
+        release_to_remote_file(fnv1a_positive_i64(&addon.id), rel, ReleaseChannel::Release)
     })
 }
 
@@ -855,7 +842,10 @@ mod tests {
         let detail: WagoAddonDetail = serde_json::from_str(detail_json).unwrap();
         let detail_remote = detail_to_remote(&detail, ReleaseChannel::Release);
         assert_eq!(detail_remote.screenshots.len(), 1);
-        assert_eq!(detail_remote.screenshots[0].url, "https://media.wago.io/img1.png");
+        assert_eq!(
+            detail_remote.screenshots[0].url,
+            "https://media.wago.io/img1.png"
+        );
         assert_eq!(detail_remote.latest_files[0].display_name, "12.1.6");
         assert_eq!(
             format_wago_text(detail.description.as_deref().unwrap()).as_deref(),

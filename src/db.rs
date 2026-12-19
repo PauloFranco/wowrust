@@ -957,38 +957,56 @@ mod tests {
             })
             .unwrap();
 
-        let mk = |folder: &str, name: &str, status: &str, allow_dist: bool, is_ignored: bool| UpsertAddon {
-            installation_id: inst.id,
-            provider: "curseforge".to_string(),
-            external_id: Some(folder.to_string()),
-            name: name.to_string(),
-            slug: None,
-            author: None,
-            summary: None,
-            thumbnail_url: None,
-            screenshots_json: "[]".to_string(),
-            website_url: None,
-            primary_folder: folder.to_string(),
-            folders_json: format!(r#"["{folder}"]"#),
-            fingerprint: None,
-            folder_stat_sig: None,
-            installed_version: Some("1.0".to_string()),
-            installed_file_id: Some(1),
-            latest_version: Some("2.0".to_string()),
-            latest_file_id: Some(2),
-            latest_download_url: None,
-            allow_distribution: allow_dist,
-            release_channel: "release".to_string(),
-            status: status.to_string(),
-            auto_update: false,
-            is_ignored,
-            last_checked_at: None,
+        let mk = |folder: &str, name: &str, status: &str, allow_dist: bool, is_ignored: bool| {
+            UpsertAddon {
+                installation_id: inst.id,
+                provider: "curseforge".to_string(),
+                external_id: Some(folder.to_string()),
+                name: name.to_string(),
+                slug: None,
+                author: None,
+                summary: None,
+                thumbnail_url: None,
+                screenshots_json: "[]".to_string(),
+                website_url: None,
+                primary_folder: folder.to_string(),
+                folders_json: format!(r#"["{folder}"]"#),
+                fingerprint: None,
+                folder_stat_sig: None,
+                installed_version: Some("1.0".to_string()),
+                installed_file_id: Some(1),
+                latest_version: Some("2.0".to_string()),
+                latest_file_id: Some(2),
+                latest_download_url: None,
+                allow_distribution: allow_dist,
+                release_channel: "release".to_string(),
+                status: status.to_string(),
+                auto_update: false,
+                is_ignored,
+                last_checked_at: None,
+            }
         };
 
-        db.upsert_addon(&mk("AlphaClean", "AlphaClean", "up_to_date", true, false)).unwrap();
-        db.upsert_addon(&mk("IgnoredUpd", "IgnoredUpd", "update_available", true, true)).unwrap();
-        db.upsert_addon(&mk("ManualUpd", "ManualUpd", "update_available", false, false)).unwrap();
-        db.upsert_addon(&mk("ZetaUpd", "ZetaUpd", "update_available", true, false)).unwrap();
+        db.upsert_addon(&mk("AlphaClean", "AlphaClean", "up_to_date", true, false))
+            .unwrap();
+        db.upsert_addon(&mk(
+            "IgnoredUpd",
+            "IgnoredUpd",
+            "update_available",
+            true,
+            true,
+        ))
+        .unwrap();
+        db.upsert_addon(&mk(
+            "ManualUpd",
+            "ManualUpd",
+            "update_available",
+            false,
+            false,
+        ))
+        .unwrap();
+        db.upsert_addon(&mk("ZetaUpd", "ZetaUpd", "update_available", true, false))
+            .unwrap();
 
         let names: Vec<String> = db
             .list_addons(inst.id)
@@ -996,7 +1014,10 @@ mod tests {
             .into_iter()
             .map(|a| a.name)
             .collect();
-        assert_eq!(names, vec!["ZetaUpd", "ManualUpd", "AlphaClean", "IgnoredUpd"]);
+        assert_eq!(
+            names,
+            vec!["ZetaUpd", "ManualUpd", "AlphaClean", "IgnoredUpd"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

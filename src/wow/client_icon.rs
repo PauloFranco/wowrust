@@ -132,7 +132,9 @@ pub fn extract_client_icon_rgba(root_path: &Path, size: u32) -> Option<(u32, u32
 
         let mut mask_pixels = Vec::new();
         let mut mask_ok = false;
-        if scanlines > 0 && pixels.chunks_exact(4).all(|px| px[3] == 0) && !info.hbmMask.is_null()
+        if scanlines > 0
+            && pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 0)
+            && !info.hbmMask.is_null()
         {
             mask_pixels.resize(pixel_count * 4, 0u8);
             mask_ok = GetDIBits(
@@ -159,7 +161,7 @@ pub fn extract_client_icon_rgba(root_path: &Path, size: u32) -> Option<(u32, u32
             return None;
         }
 
-        for (i, chunk) in pixels.chunks_exact_mut(4).enumerate() {
+        for (i, chunk) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             chunk.swap(0, 2);
             if mask_ok {
                 chunk[3] = if mask_pixels[i * 4] == 0 { 255 } else { 0 };
@@ -189,7 +191,7 @@ mod tests {
             let (w, h, rgba) = extract_client_icon_rgba(retail, 48).expect("retail exe icon");
             assert_eq!((w, h), (48, 48));
             assert_eq!(rgba.len(), 48 * 48 * 4);
-            assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
+            assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
         }
     }
 }

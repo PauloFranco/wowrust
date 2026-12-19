@@ -53,7 +53,6 @@ pub enum AppUpdateEvent {
     },
     UpToDate {
         current_version: String,
-        latest_version: Option<String>,
         manual: bool,
     },
     Error {
@@ -67,7 +66,7 @@ pub enum StartupUpdateOutcome {
     Continue,
     CleanedUpAfterUpdate,
     InstallerLaunchedExit,
-    LaunchDeclinedContinue(PendingUpdate),
+    LaunchDeclinedContinue,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,10 +90,7 @@ struct GitHubAssetPayload {
 }
 
 pub fn normalize_version_str(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches(['v', 'V'])
-        .trim()
-        .to_string()
+    raw.trim().trim_start_matches(['v', 'V']).trim().to_string()
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
@@ -111,7 +107,14 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
     let (core, pre) = match cleaned.split_once('-') {
         Some((c, p)) => {
             let p = p.trim();
-            (c, if p.is_empty() { None } else { Some(p.to_string()) })
+            (
+                c,
+                if p.is_empty() {
+                    None
+                } else {
+                    Some(p.to_string())
+                },
+            )
         }
         None => (cleaned, None),
     };
@@ -299,7 +302,7 @@ pub fn handle_startup_update(
                 Ok(()) => return StartupUpdateOutcome::InstallerLaunchedExit,
                 Err(_) => {
                     reacquire_mutex();
-                    return StartupUpdateOutcome::LaunchDeclinedContinue(valid);
+                    return StartupUpdateOutcome::LaunchDeclinedContinue;
                 }
             }
         } else {
@@ -352,7 +355,6 @@ pub async fn check_and_stage_update_with_progress<F>(
     if resp.status() == StatusCode::NOT_FOUND {
         on_event(AppUpdateEvent::UpToDate {
             current_version: CURRENT_VERSION.to_string(),
-            latest_version: None,
             manual,
         });
         return;
@@ -382,7 +384,6 @@ pub async fn check_and_stage_update_with_progress<F>(
     if release.draft || release.prerelease {
         on_event(AppUpdateEvent::UpToDate {
             current_version: CURRENT_VERSION.to_string(),
-            latest_version: None,
             manual,
         });
         return;
@@ -392,7 +393,6 @@ pub async fn check_and_stage_update_with_progress<F>(
     if !is_newer_version(CURRENT_VERSION, &latest_clean) {
         on_event(AppUpdateEvent::UpToDate {
             current_version: CURRENT_VERSION.to_string(),
-            latest_version: Some(latest_clean),
             manual,
         });
         return;
@@ -433,7 +433,11 @@ pub async fn check_and_stage_update_with_progress<F>(
         .join(format!("{}.part", installer_asset.name));
     let dest_path = paths.updates_dir.join(&installer_asset.name);
 
-    let mut dl_resp = match client.get(&installer_asset.browser_download_url).send().await {
+    let mut dl_resp = match client
+        .get(&installer_asset.browser_download_url)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(err) => {
             on_event(AppUpdateEvent::Error {
@@ -638,7 +642,11 @@ async fn fetch_expected_sha256(
     let sums_asset = assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))?;
-    let resp = client.get(&sums_asset.browser_download_url).send().await.ok()?;
+    let resp = client
+        .get(&sums_asset.browser_download_url)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -700,9 +708,8 @@ pub fn launch_staged_installer(pending: &PendingUpdate) -> Result<(), String> {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-        let to_wide = |s: &str| -> Vec<u16> {
-            s.encode_utf16().chain(std::iter::once(0)).collect()
-        };
+        let to_wide =
+            |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
         let verb = to_wide("open");
         let file = to_wide(&pending.installer_path.to_string_lossy());
@@ -760,12 +767,6 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hasher.finalize_hex())
 }
 
-pub fn sha256_bytes(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize_hex()
-}
-
 struct Sha256 {
     state: [u32; 8],
     bit_len: u64,
@@ -775,8 +776,8 @@ struct Sha256 {
 
 impl Sha256 {
     const H0: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
 
     const K: [u32; 64] = [
@@ -802,7 +803,9 @@ impl Sha256 {
     }
 
     fn update(&mut self, mut data: &[u8]) {
-        self.bit_len = self.bit_len.wrapping_add((data.len() as u64).wrapping_mul(8));
+        self.bit_len = self
+            .bit_len
+            .wrapping_add((data.len() as u64).wrapping_mul(8));
 
         if self.buf_len > 0 {
             let need = 64 - self.buf_len;
@@ -883,14 +886,14 @@ impl Sha256 {
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
+        for (&k, &w_i) in Self::K.iter().zip(w.iter()) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let temp1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(k)
+                .wrapping_add(w_i);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -939,6 +942,12 @@ mod tests {
         assert!(!is_newer_version("0.6.0", "0.6.0-rc.1"));
     }
 
+    fn sha256_bytes(data: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        hasher.finalize_hex()
+    }
+
     #[test]
     fn computes_nist_sha256_and_parses_checksums_file() {
         assert_eq!(
@@ -960,13 +969,13 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  WowRust.exe\n"
     }
 
     #[test]
-    fn post_update_cleanup_removes_staged_files_and_preserves_db_and_sandbox() {
+    fn post_update_cleanup_removes_staged_files_and_preserves_db_and_cache() {
         let root = unique_temp_dir("updater_cleanup");
         let paths = AppPaths::from_data_dir(root.clone()).expect("temp AppPaths");
 
         fs::write(&paths.db_path, b"sqlite-user-settings").expect("write db");
-        let sandbox_file = paths.sandbox_addons_dir.join("MyAddon.toc");
-        fs::write(&sandbox_file, b"## Title: Keep").expect("write sandbox");
+        let cached_file = paths.image_cache_dir.join("icon.png");
+        fs::write(&cached_file, b"keep-cache").expect("write cache");
 
         fs::write(paths.updates_dir.join("WowRust-Setup-0.6.0.exe"), b"exe").expect("write exe");
         fs::write(paths.updates_dir.join("pending.json"), b"{}").expect("write pending");
@@ -980,8 +989,11 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  WowRust.exe\n"
         assert!(!paths.updates_dir.join("stale.part").exists());
         assert!(!paths.tmp_dir.join("extract.tmp").exists());
 
-        assert_eq!(fs::read(&paths.db_path).expect("read db"), b"sqlite-user-settings");
-        assert!(sandbox_file.is_file());
+        assert_eq!(
+            fs::read(&paths.db_path).expect("read db"),
+            b"sqlite-user-settings"
+        );
+        assert!(cached_file.is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

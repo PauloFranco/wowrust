@@ -8,8 +8,6 @@ use iced::widget::image::Handle;
 use image::RgbaImage;
 use image::imageops::FilterType;
 
-use crate::ui::theme::ExpansionTheme;
-
 const SIDEBAR_STONE_JPG: &[u8] = include_bytes!("../../assets/wc/sidebar_stone.jpg");
 const SIDEBAR_HEADER_JPG: &[u8] = include_bytes!("../../assets/wc/sidebar_header.jpg");
 const MAIN_STONE_FRAME_JPG: &[u8] = include_bytes!("../../assets/wc/main_stone_frame.jpg");
@@ -49,14 +47,6 @@ impl WcButtonTone {
         Self::Crimson,
         Self::Brass,
     ];
-
-    pub fn hero_for(exp: ExpansionTheme) -> Self {
-        match exp {
-            ExpansionTheme::Midnight => Self::HeroMidnight,
-            ExpansionTheme::Forever => Self::HeroForever,
-            ExpansionTheme::Classic => Self::HeroClassic,
-        }
-    }
 
     pub fn text_color(self) -> Color {
         match self {
@@ -208,7 +198,8 @@ fn recolor_button(base: &RgbaImage, tone: WcButtonTone) -> RgbaImage {
         for x in 48..340.min(w) {
             let p = base.get_pixel(x, y);
             if p[3] > 0 {
-                lum_sum += (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+                lum_sum +=
+                    (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
                 lum_count += 1;
             }
         }
@@ -228,7 +219,7 @@ fn recolor_button(base: &RgbaImage, tone: WcButtonTone) -> RgbaImage {
             let lum = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
 
             let edge_dist = x.min(387 - x).min(y).min(119 - y);
-            let in_corner_notch = (x < 34 || x > 353) && (y < 22 || y > 97);
+            let in_corner_notch = !(34..=353).contains(&x) && !(22..=97).contains(&y);
 
             let mut border_weight = if edge_dist <= 13 || in_corner_notch {
                 1.0
@@ -366,23 +357,30 @@ mod tests {
                 .get(&tone)
                 .unwrap_or_else(|| panic!("missing button nine-slice for {tone:?}"));
             match &slice.tl {
-                Handle::Rgba { width, height, pixels, .. } => {
+                Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } => {
                     assert_eq!((*width, *height), (38, 24));
                     assert_eq!(pixels.len(), 38 * 24 * 4);
                 }
                 other => panic!("expected Rgba handle for tl, got {other:?}"),
             }
             match &slice.c {
-                Handle::Rgba { width, height, pixels, .. } => {
+                Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } => {
                     assert_eq!((*width, *height), (312, 72));
                     assert_eq!(pixels.len(), 312 * 72 * 4);
                 }
                 other => panic!("expected Rgba handle for c, got {other:?}"),
             }
         }
-        assert_eq!(WcButtonTone::hero_for(ExpansionTheme::Midnight), WcButtonTone::HeroMidnight);
-        assert_eq!(WcButtonTone::hero_for(ExpansionTheme::Forever), WcButtonTone::HeroForever);
-        assert_eq!(WcButtonTone::hero_for(ExpansionTheme::Classic), WcButtonTone::HeroClassic);
     }
 
     #[test]
@@ -393,7 +391,7 @@ mod tests {
                 Handle::Rgba { pixels, .. } => {
                     let count = (pixels.len() / 4) as f32;
                     let (mut rs, mut gs, mut bs) = (0.0_f32, 0.0_f32, 0.0_f32);
-                    for px in pixels.chunks_exact(4) {
+                    for px in pixels.as_chunks::<4>().0 {
                         rs += px[0] as f32;
                         gs += px[1] as f32;
                         bs += px[2] as f32;
@@ -414,7 +412,7 @@ mod tests {
             Handle::Rgba { pixels, .. } => {
                 let count = (pixels.len() / 4) as f32;
                 let (mut rs, mut gs, mut bs) = (0.0_f32, 0.0_f32, 0.0_f32);
-                for px in pixels.chunks_exact(4) {
+                for px in pixels.as_chunks::<4>().0 {
                     rs += px[0] as f32;
                     gs += px[1] as f32;
                     bs += px[2] as f32;
