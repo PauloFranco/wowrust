@@ -2,6 +2,7 @@
 
 mod db;
 mod images;
+mod logging;
 mod ops;
 mod paths;
 mod providers;
@@ -34,15 +35,35 @@ fn main() -> iced::Result {
     };
 
     if let Ok(paths) = AppPaths::resolve() {
+        let _ = logging::init(&paths.logs_dir);
+        logging::install_panic_hook();
+        logging::info(
+            "startup",
+            format!(
+                "WowRust v{} starting ({}/{}) data_dir='{}' logs_dir='{}'",
+                updater::CURRENT_VERSION,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                paths.data_dir.display(),
+                paths.logs_dir.display()
+            ),
+        );
+
         match updater::handle_startup_update(&paths, release_single_instance_mutex, || {
             let _ = reacquire_single_instance_mutex();
         }) {
             StartupUpdateOutcome::InstallerLaunchedExit => {
+                logging::info("updater", "Staged installer launched; exiting WowRust.");
+                logging::flush();
                 return Ok(());
             }
-            StartupUpdateOutcome::CleanedUpAfterUpdate
-            | StartupUpdateOutcome::Continue
-            | StartupUpdateOutcome::LaunchDeclinedContinue => {}
+            StartupUpdateOutcome::CleanedUpAfterUpdate => {
+                logging::info("updater", "Cleaned up temporary files after update.");
+            }
+            StartupUpdateOutcome::LaunchDeclinedContinue => {
+                logging::warn("updater", "Pending update launch was declined; continuing.");
+            }
+            StartupUpdateOutcome::Continue => {}
         }
     }
 
@@ -63,6 +84,12 @@ fn main() -> iced::Result {
         .run();
 
     tray::shutdown();
+    if let Err(ref err) = result {
+        logging::error("shutdown", format!("Iced exited with error: {err}"));
+    } else {
+        logging::info("shutdown", "WowRust exited cleanly.");
+    }
+    logging::flush();
     result
 }
 

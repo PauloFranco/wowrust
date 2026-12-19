@@ -222,6 +222,303 @@ pub fn detect_default_installations() -> Result<Vec<DetectedInstallation>> {
     Ok(Vec::new())
 }
 
+const KNOWN_FLAVOR_DIRS: &[(&str, &str, &str, &str)] = &[
+    ("_retail_", "retail", "Retail", "wow"),
+    ("_classic_", "classic", "Classic", "wow_classic"),
+    (
+        "_classic_era_",
+        "classic_era",
+        "Classic Era",
+        "wow_classic_era",
+    ),
+    ("_forever_", "forever", "Classic Forever", "wowf"),
+    ("_ptr_", "xptr", "PTR", "wowxptr"),
+    ("_xptr_", "xptr", "PTR (xptr)", "wowxptr"),
+    ("_beta_", "beta", "Beta", "wow_beta"),
+];
+
+fn map_flavor_dir_name(dir_name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    KNOWN_FLAVOR_DIRS
+        .iter()
+        .find(|(d, _, _, _)| dir_name.eq_ignore_ascii_case(d))
+        .map(|(_, flavor, display, code)| (*flavor, *display, *code))
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) for display & comparison.
+pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+/// Produces a stable comparison key for deduplicating WoW installation paths,
+/// resolving symlinks/junctions when possible and normalizing separators/case on Windows.
+pub fn normalize_path_key(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .map(strip_verbatim_prefix)
+        .unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy();
+    #[cfg(windows)]
+    {
+        s.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s.trim_end_matches('/').to_string()
+    }
+}
+
+fn find_child_dir_ci(parent: &Path, target_name: &str) -> Option<PathBuf> {
+    let direct = parent.join(target_name);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn build_direct_installation(root_path: PathBuf, addons_path: PathBuf) -> DetectedInstallation {
+    let folder_name = root_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Custom WoW")
+        .trim();
+
+    let (flavor, name, product_code) = if let Some((f, d, code)) = map_flavor_dir_name(folder_name)
+    {
+        (f.to_string(), d.to_string(), code.to_string())
+    } else {
+        let display = if folder_name.is_empty() {
+            "Custom WoW".to_string()
+        } else {
+            folder_name.to_string()
+        };
+        ("custom".to_string(), display, "custom".to_string())
+    };
+
+    DetectedInstallation {
+        name,
+        flavor,
+        product_code,
+        root_path: strip_verbatim_prefix(root_path),
+        addons_path: strip_verbatim_prefix(addons_path),
+        game_version: None,
+    }
+}
+
+fn is_direct_addons_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.eq_ignore_ascii_case("AddOns") {
+        return false;
+    }
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .is_some_and(|p| p.eq_ignore_ascii_case("Interface"))
+}
+
+fn detect_known_flavor_subdirs(base_path: &Path) -> Vec<DetectedInstallation> {
+    let mut found = Vec::new();
+    for (dir_name, flavor, display_name, product_code) in KNOWN_FLAVOR_DIRS {
+        if let Some(root_path) = find_child_dir_ci(base_path, dir_name)
+            && let Some(interface_dir) = find_child_dir_ci(&root_path, "Interface")
+            && let Some(addons_path) = find_child_dir_ci(&interface_dir, "AddOns")
+        {
+            found.push(DetectedInstallation {
+                name: (*display_name).to_string(),
+                flavor: (*flavor).to_string(),
+                product_code: (*product_code).to_string(),
+                root_path: strip_verbatim_prefix(root_path),
+                addons_path: strip_verbatim_prefix(addons_path),
+                game_version: None,
+            });
+        }
+    }
+    found
+}
+
+/// Validates and resolves a user-supplied custom WoW folder path.
+///
+/// Supports:
+/// - A WoW root folder containing `.build.info` (discovers all active flavors)
+/// - A WoW root folder containing known flavor subdirectories (`_retail_`, `_classic_`, etc.)
+/// - A direct flavor or custom/private client folder containing `Interface\AddOns`
+/// - A direct `Interface\AddOns` folder
+/// - Custom drives, portable installs, symlinks, and Windows junctions
+pub fn resolve_custom_path(raw_path: &Path) -> Result<Vec<DetectedInstallation>> {
+    let raw_str = raw_path.to_string_lossy();
+    let trimmed = raw_str.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err(WowError::InvalidPath(
+            "Please enter or browse to a World of Warcraft folder path.".to_string(),
+        ));
+    }
+
+    let cleaned = PathBuf::from(trimmed);
+    if !cleaned.exists() {
+        return Err(WowError::InvalidPath(format!(
+            "Folder does not exist: {}",
+            cleaned.display()
+        )));
+    }
+    if !cleaned.is_dir() {
+        return Err(WowError::InvalidPath(format!(
+            "Path is not a folder: {}",
+            cleaned.display()
+        )));
+    }
+
+    // 1. WoW root directory containing .build.info
+    if cleaned.join(".build.info").is_file() {
+        let from_build_info = detect_installations(&cleaned)?;
+        if !from_build_info.is_empty() {
+            return Ok(from_build_info);
+        }
+        let from_subdirs = detect_known_flavor_subdirs(&cleaned);
+        if !from_subdirs.is_empty() {
+            return Ok(from_subdirs);
+        }
+        return Err(WowError::InvalidPath(format!(
+            "Found .build.info at '{}' but no active WoW client with an Interface\\AddOns folder inside it.",
+            cleaned.display()
+        )));
+    }
+
+    // 2. Direct Interface\AddOns directory
+    if is_direct_addons_dir(&cleaned) {
+        let root_path = cleaned
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cleaned.clone());
+        return Ok(vec![build_direct_installation(root_path, cleaned)]);
+    }
+
+    // 3. Direct flavor directory or custom/private client containing Interface\AddOns
+    if let Some(interface_dir) = find_child_dir_ci(&cleaned, "Interface")
+        && let Some(addons_dir) = find_child_dir_ci(&interface_dir, "AddOns")
+    {
+        return Ok(vec![build_direct_installation(cleaned, addons_dir)]);
+    }
+
+    // 4. Root folder without .build.info that contains known flavor folders
+    let from_subdirs = detect_known_flavor_subdirs(&cleaned);
+    if !from_subdirs.is_empty() {
+        return Ok(from_subdirs);
+    }
+
+    Err(WowError::InvalidPath(format!(
+        "No World of Warcraft installation or Interface\\AddOns folder found at '{}'. Choose a WoW root folder, a flavor folder (such as _retail_ or _classic_), or an Interface\\AddOns folder.",
+        cleaned.display()
+    )))
+}
+
+/// Merges auto-detected installations with custom-resolved installations,
+/// deduplicating by normalized `addons_path`. Auto-detected entries take precedence
+/// (marked `is_custom = false`).
+pub fn merge_and_deduplicate_installations(
+    auto_detected: Vec<DetectedInstallation>,
+    custom_detected: Vec<(DetectedInstallation, String)>,
+) -> Vec<(DetectedInstallation, bool, Option<String>)> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+
+    for inst in auto_detected {
+        let key = normalize_path_key(&inst.addons_path);
+        if seen.insert(key) {
+            merged.push((inst, false, None));
+        }
+    }
+
+    for (inst, source_path) in custom_detected {
+        let key = normalize_path_key(&inst.addons_path);
+        if seen.insert(key) {
+            merged.push((inst, true, Some(source_path)));
+        }
+    }
+
+    merged
+}
+
+/// Opens a native Windows folder picker dialog without flashing a console window.
+/// Returns `Ok(None)` if the user cancels.
+#[cfg(windows)]
+pub fn pick_folder_dialog(title: &str) -> std::result::Result<Option<PathBuf>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let escaped_title = title.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = '{escaped_title}'; \
+         $d.ShowNewFolderButton = $false; \
+         $top = New-Object System.Windows.Forms.Form; \
+         $top.TopMost = $true; \
+         if ($d.ShowDialog($top) -eq [System.Windows.Forms.DialogResult]::OK) {{ \
+             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             Write-Output $d.SelectedPath \
+         }} \
+         $top.Dispose(); \
+         $d.Dispose();"
+    );
+
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Could not launch Windows folder picker: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Folder picker failed: {}", stderr.trim()));
+    }
+
+    let selected = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(PathBuf::from);
+    Ok(selected)
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder_dialog(_title: &str) -> std::result::Result<Option<PathBuf>, String> {
+    Err("Native Windows folder picker is only available on Windows.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +579,129 @@ us|1|12.2.0.71371|wowxptr
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].flavor, "retail");
         assert_eq!(found[1].flavor, "forever");
+    }
+
+    #[test]
+    fn resolves_custom_wow_root_with_build_info() {
+        let tmp = TestDir::new("custom_root");
+        std::fs::create_dir_all(tmp.0.join("_retail_/Interface/AddOns")).unwrap();
+        std::fs::create_dir_all(tmp.0.join("_classic_era_/Interface/AddOns")).unwrap();
+        std::fs::write(
+            tmp.0.join(".build.info"),
+            "Branch!STRING:0|Active!DEC:1|Version!STRING:0|Product!STRING:0\nus|1|12.1.7|wow\nus|1|1.15.6|wow_classic_era\n",
+        )
+        .unwrap();
+
+        let found = resolve_custom_path(&tmp.0).expect("resolve custom root");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].flavor, "retail");
+        assert_eq!(found[1].flavor, "classic_era");
+    }
+
+    #[test]
+    fn resolves_direct_flavor_and_private_client_folders() {
+        let tmp = TestDir::new("custom_flavor");
+        let retail_dir = tmp.0.join("_retail_");
+        std::fs::create_dir_all(retail_dir.join("Interface/AddOns")).unwrap();
+        let found = resolve_custom_path(&retail_dir).expect("resolve direct flavor");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].flavor, "retail");
+        assert_eq!(found[0].name, "Retail");
+
+        let private_dir = tmp.0.join("MyPrivateClient");
+        std::fs::create_dir_all(private_dir.join("Interface/AddOns")).unwrap();
+        let private_found = resolve_custom_path(&private_dir).expect("resolve private client");
+        assert_eq!(private_found.len(), 1);
+        assert_eq!(private_found[0].flavor, "custom");
+        assert_eq!(private_found[0].name, "MyPrivateClient");
+    }
+
+    #[test]
+    fn resolves_direct_addons_folder() {
+        let tmp = TestDir::new("custom_addons");
+        let addons = tmp.0.join("_ptr_/Interface/AddOns");
+        std::fs::create_dir_all(&addons).unwrap();
+
+        let found = resolve_custom_path(&addons).expect("resolve direct AddOns");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].flavor, "xptr");
+        assert_eq!(found[0].name, "PTR");
+        assert_eq!(
+            normalize_path_key(&found[0].addons_path),
+            normalize_path_key(&addons)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_and_invalid_custom_paths() {
+        let tmp = TestDir::new("custom_invalid");
+        let missing = tmp.0.join("does_not_exist");
+        let err_missing = resolve_custom_path(&missing).unwrap_err();
+        assert!(matches!(err_missing, WowError::InvalidPath(_)));
+        assert!(err_missing.to_string().contains("does not exist"));
+
+        let file_path = tmp.0.join("not_a_dir.txt");
+        std::fs::write(&file_path, "hi").unwrap();
+        let err_file = resolve_custom_path(&file_path).unwrap_err();
+        assert!(matches!(err_file, WowError::InvalidPath(_)));
+        assert!(err_file.to_string().contains("not a folder"));
+
+        let empty_dir = tmp.0.join("empty");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let err_empty = resolve_custom_path(&empty_dir).unwrap_err();
+        assert!(matches!(err_empty, WowError::InvalidPath(_)));
+        assert!(err_empty.to_string().contains("Interface\\AddOns"));
+
+        let err_blank = resolve_custom_path(Path::new("   ")).unwrap_err();
+        assert!(matches!(err_blank, WowError::InvalidPath(_)));
+    }
+
+    #[test]
+    fn deduplicates_custom_installations_against_auto_detected() {
+        let tmp = TestDir::new("dedup");
+        let retail_addons = tmp.0.join("_retail_/Interface/AddOns");
+        let custom_addons = tmp.0.join("Private/Interface/AddOns");
+        std::fs::create_dir_all(&retail_addons).unwrap();
+        std::fs::create_dir_all(&custom_addons).unwrap();
+
+        let auto = vec![DetectedInstallation {
+            name: "Retail".to_string(),
+            flavor: "retail".to_string(),
+            product_code: "wow".to_string(),
+            root_path: tmp.0.join("_retail_"),
+            addons_path: retail_addons.clone(),
+            game_version: Some("12.1.7".to_string()),
+        }];
+        let custom = vec![
+            (
+                DetectedInstallation {
+                    name: "Retail Duplicate".to_string(),
+                    flavor: "retail".to_string(),
+                    product_code: "wow".to_string(),
+                    root_path: tmp.0.join("_retail_"),
+                    addons_path: retail_addons,
+                    game_version: None,
+                },
+                tmp.0.join("_retail_").to_string_lossy().into_owned(),
+            ),
+            (
+                DetectedInstallation {
+                    name: "Private".to_string(),
+                    flavor: "custom".to_string(),
+                    product_code: "custom".to_string(),
+                    root_path: tmp.0.join("Private"),
+                    addons_path: custom_addons,
+                    game_version: None,
+                },
+                tmp.0.join("Private").to_string_lossy().into_owned(),
+            ),
+        ];
+
+        let merged = merge_and_deduplicate_installations(auto, custom);
+        assert_eq!(merged.len(), 2);
+        assert!(!merged[0].1); // auto-detected wins
+        assert_eq!(merged[0].0.name, "Retail");
+        assert!(merged[1].1); // unique custom entry kept
+        assert_eq!(merged[1].0.name, "Private");
     }
 }

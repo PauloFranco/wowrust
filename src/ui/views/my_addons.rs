@@ -159,6 +159,28 @@ pub fn view(app: &App, palette: ThemePalette) -> Element<'_, Message> {
         .spacing(10)
         .height(Length::Fill);
 
+    if !app.wow_running.is_empty() {
+        let exe_list = app.wow_running.join(", ");
+        root = root.push(
+            container(
+                row![
+                    icons::icon(Icon::AlertTriangle, 16.0, theme::ACCENT_GOLD),
+                    text(format!(
+                        "World of Warcraft is currently running ({exe_list}). Addon installs and updates will require /reload or restarting WoW to take effect."
+                    ))
+                    .size(12)
+                    .color(palette.text_primary)
+                    .width(Length::Fill),
+                ]
+                .spacing(9)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::badge_style(theme::ACCENT_GOLD)),
+        );
+    }
+
     if app.settings.curseforge_api_key.trim().is_empty()
         && app.settings.wago_api_key.trim().is_empty()
     {

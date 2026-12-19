@@ -43,7 +43,17 @@ pub struct WowInstallation {
     pub game_version: Option<String>,
     pub curseforge_game_version_type_id: Option<i64>,
     pub is_sandbox: bool,
+    pub is_custom: bool,
+    pub custom_source_path: Option<String>,
     pub last_scanned_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomWowPath {
+    pub id: i64,
+    pub path: String,
+    pub label: Option<String>,
+    pub created_at: String,
 }
 
 impl std::fmt::Display for WowInstallation {
@@ -68,6 +78,8 @@ pub struct UpsertInstallation {
     pub game_version: Option<String>,
     pub curseforge_game_version_type_id: Option<i64>,
     pub is_sandbox: bool,
+    pub is_custom: bool,
+    pub custom_source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +300,13 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT,
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_wow_paths (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                label TEXT,
+                created_at TEXT NOT NULL
             );",
         )?;
 
@@ -298,6 +317,13 @@ impl Database {
             "screenshots_json",
             "TEXT NOT NULL DEFAULT '[]'",
         )?;
+        ensure_column(
+            &conn,
+            "wow_installations",
+            "is_custom",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(&conn, "wow_installations", "custom_source_path", "TEXT")?;
         conn.execute_batch(
             "UPDATE wow_installations
                 SET curseforge_game_version_type_id = 88568
@@ -319,9 +345,10 @@ impl Database {
         let conn = self.connect()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, flavor, product_code, root_path, addons_path, game_version,
-                    curseforge_game_version_type_id, is_sandbox, last_scanned_at
+                    curseforge_game_version_type_id, is_sandbox, is_custom, custom_source_path,
+                    last_scanned_at
              FROM wow_installations
-             ORDER BY is_sandbox ASC, id ASC",
+             ORDER BY is_sandbox ASC, is_custom ASC, id ASC",
         )?;
         let rows = stmt.query_map([], map_installation)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -332,7 +359,8 @@ impl Database {
         let conn = self.connect()?;
         conn.query_row(
             "SELECT id, name, flavor, product_code, root_path, addons_path, game_version,
-                    curseforge_game_version_type_id, is_sandbox, last_scanned_at
+                    curseforge_game_version_type_id, is_sandbox, is_custom, custom_source_path,
+                    last_scanned_at
              FROM wow_installations WHERE id = ?1",
             [id],
             map_installation,
@@ -347,8 +375,9 @@ impl Database {
         conn.execute(
             "INSERT INTO wow_installations (
                 name, flavor, product_code, root_path, addons_path, game_version,
-                curseforge_game_version_type_id, is_sandbox, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                curseforge_game_version_type_id, is_sandbox, is_custom, custom_source_path,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
              ON CONFLICT(addons_path) DO UPDATE SET
                 name = excluded.name,
                 flavor = excluded.flavor,
@@ -360,6 +389,8 @@ impl Database {
                     wow_installations.curseforge_game_version_type_id
                 ),
                 is_sandbox = excluded.is_sandbox,
+                is_custom = excluded.is_custom,
+                custom_source_path = excluded.custom_source_path,
                 updated_at = excluded.updated_at",
             params![
                 input.name,
@@ -370,17 +401,76 @@ impl Database {
                 input.game_version,
                 input.curseforge_game_version_type_id,
                 if input.is_sandbox { 1 } else { 0 },
+                if input.is_custom { 1 } else { 0 },
+                input.custom_source_path,
                 now,
             ],
         )?;
         conn.query_row(
             "SELECT id, name, flavor, product_code, root_path, addons_path, game_version,
-                    curseforge_game_version_type_id, is_sandbox, last_scanned_at
+                    curseforge_game_version_type_id, is_sandbox, is_custom, custom_source_path,
+                    last_scanned_at
              FROM wow_installations WHERE addons_path = ?1",
             [&input.addons_path],
             map_installation,
         )
         .map_err(Into::into)
+    }
+
+    pub fn list_custom_wow_paths(&self) -> Result<Vec<CustomWowPath>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, label, created_at FROM custom_wow_paths ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CustomWowPath {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                label: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn add_custom_wow_path(&self, path: &str, label: Option<&str>) -> Result<CustomWowPath> {
+        let conn = self.connect()?;
+        let now = Self::now_iso();
+        conn.execute(
+            "INSERT INTO custom_wow_paths (path, label, created_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET
+                label = COALESCE(excluded.label, custom_wow_paths.label)",
+            params![path, label, now],
+        )?;
+        conn.query_row(
+            "SELECT id, path, label, created_at FROM custom_wow_paths WHERE path = ?1",
+            [path],
+            |row| {
+                Ok(CustomWowPath {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    label: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn remove_custom_wow_path(&self, path: &str) -> Result<usize> {
+        let conn = self.connect()?;
+        let deleted = conn.execute("DELETE FROM custom_wow_paths WHERE path = ?1", [path])?;
+        Ok(deleted)
+    }
+
+    pub fn delete_installations_by_custom_source(&self, source_path: &str) -> Result<usize> {
+        let conn = self.connect()?;
+        let deleted = conn.execute(
+            "DELETE FROM wow_installations WHERE is_custom = 1 AND custom_source_path = ?1",
+            [source_path],
+        )?;
+        Ok(deleted)
     }
 
     pub fn touch_installation_scanned(&self, installation_id: i64) -> Result<()> {
@@ -759,7 +849,9 @@ fn map_installation(row: &rusqlite::Row<'_>) -> rusqlite::Result<WowInstallation
         game_version: row.get(6)?,
         curseforge_game_version_type_id: row.get(7)?,
         is_sandbox: row.get::<_, i64>(8)? != 0,
-        last_scanned_at: row.get(9)?,
+        is_custom: row.get::<_, i64>(9)? != 0,
+        custom_source_path: row.get(10)?,
+        last_scanned_at: row.get(11)?,
     })
 }
 
@@ -840,6 +932,8 @@ mod tests {
                 game_version: Some("12.1.7.71423".to_string()),
                 curseforge_game_version_type_id: Some(517),
                 is_sandbox: false,
+                is_custom: false,
+                custom_source_path: None,
             })
             .unwrap();
 
@@ -954,6 +1048,8 @@ mod tests {
                 game_version: Some("12.1.7.71423".to_string()),
                 curseforge_game_version_type_id: Some(517),
                 is_sandbox: false,
+                is_custom: false,
+                custom_source_path: None,
             })
             .unwrap();
 
@@ -1018,6 +1114,47 @@ mod tests {
             names,
             vec!["ZetaUpd", "ManualUpd", "AlphaClean", "IgnoredUpd"]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_wow_paths_crud_and_cascade_cleanup() {
+        let id = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wowrust_db_custom_{}_{id}", std::process::id()));
+        let db = Database::open(&dir.join("wowrust.db")).expect("open db");
+
+        let added = db
+            .add_custom_wow_path(r"D:\PrivateWoW", Some("Private WoW"))
+            .unwrap();
+        assert_eq!(added.path, r"D:\PrivateWoW");
+        assert_eq!(added.label.as_deref(), Some("Private WoW"));
+        assert_eq!(db.list_custom_wow_paths().unwrap().len(), 1);
+
+        db.upsert_installation(&UpsertInstallation {
+            name: "Private WoW".to_string(),
+            flavor: "custom".to_string(),
+            product_code: "custom".to_string(),
+            root_path: r"D:\PrivateWoW".to_string(),
+            addons_path: r"D:\PrivateWoW\Interface\AddOns".to_string(),
+            game_version: None,
+            curseforge_game_version_type_id: None,
+            is_sandbox: false,
+            is_custom: true,
+            custom_source_path: Some(r"D:\PrivateWoW".to_string()),
+        })
+        .unwrap();
+        assert_eq!(db.list_installations().unwrap().len(), 1);
+        assert!(db.list_installations().unwrap()[0].is_custom);
+
+        let removed = db
+            .delete_installations_by_custom_source(r"D:\PrivateWoW")
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(db.remove_custom_wow_path(r"D:\PrivateWoW").unwrap(), 1);
+        assert!(db.list_custom_wow_paths().unwrap().is_empty());
+        assert!(db.list_installations().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -6,12 +6,99 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use zip::ZipArchive;
 
 use super::{Result, WowError};
+use crate::logging;
 
 static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
+#[cfg(windows)]
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
+const LOCK_RETRY_ATTEMPTS: usize = 3;
+const LOCK_RETRY_BASE_DELAY: Duration = Duration::from_millis(120);
+
+/// Returns `true` when an I/O error indicates the file or folder is locked/in use
+/// (Windows `ERROR_SHARING_VIOLATION` = 32, `ERROR_LOCK_VIOLATION` = 33, or `PermissionDenied`).
+pub fn is_lock_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(
+        err.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+    ) {
+        return true;
+    }
+    false
+}
+
+fn map_wow_fs_error(err: io::Error, target: &Path, action: &str) -> WowError {
+    if is_lock_error(&err) {
+        WowError::LockedFile(format!(
+            "Cannot {action} '{}' because it is locked by another process ({err}). Close World of Warcraft (or wait for antivirus scanning) and try again.",
+            target.display()
+        ))
+    } else {
+        WowError::Io(err)
+    }
+}
+
+fn retry_on_lock<T, F>(label: &str, base_delay: Duration, mut op: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_lock_error(&err) && attempt < LOCK_RETRY_ATTEMPTS => {
+                attempt += 1;
+                let delay = base_delay * attempt as u32;
+                logging::warn(
+                    "installer",
+                    format!(
+                        "Locked file while {label} (attempt {attempt}/{LOCK_RETRY_ATTEMPTS}): {err}. Retrying in {}ms...",
+                        delay.as_millis()
+                    ),
+                );
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn rename_with_retry(src: &Path, dst: &Path, base_delay: Duration) -> io::Result<()> {
+    retry_on_lock(
+        &format!("moving '{}' -> '{}'", src.display(), dst.display()),
+        base_delay,
+        || fs::rename(src, dst),
+    )
+}
+
+fn remove_dir_all_with_retry(target: &Path, base_delay: Duration) -> io::Result<()> {
+    retry_on_lock(
+        &format!("removing '{}'", target.display()),
+        base_delay,
+        || {
+            if target.exists() {
+                fs::remove_dir_all(target)
+            } else {
+                Ok(())
+            }
+        },
+    )
+}
 
 struct StagingGuard(PathBuf);
 
@@ -117,7 +204,7 @@ fn validate_zip_entry(
     Ok((clean_rel, is_dir))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_recursive(src: &Path, dst: &Path, base_delay: Duration) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -127,24 +214,174 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         }
         let target = dst.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
+            copy_dir_recursive(&entry.path(), &target, base_delay)?;
         } else if file_type.is_file() {
-            fs::copy(entry.path(), &target)?;
+            let src_file = entry.path();
+            retry_on_lock(
+                &format!("copying '{}'", target.display()),
+                base_delay,
+                || fs::copy(&src_file, &target).map(|_| ()),
+            )?;
         }
     }
     Ok(())
 }
 
-fn move_or_copy_dir(src: &Path, dst: &Path) -> Result<()> {
+fn move_or_copy_dir(src: &Path, dst: &Path, base_delay: Duration) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match rename_with_retry(src, dst, base_delay) {
+        Ok(()) => Ok(()),
+        Err(rename_err) if is_lock_error(&rename_err) => Err(rename_err),
+        Err(_) => {
+            copy_dir_recursive(src, dst, base_delay)?;
+            let _ = remove_dir_all_with_retry(src, base_delay);
+            Ok(())
+        }
     }
-    copy_dir_recursive(src, dst)?;
-    fs::remove_dir_all(src)?;
+}
+
+/// Replaces addon folders transactionally using same-volume rename backups so a locked
+/// file or partial failure rolls back cleanly without corrupting existing addons.
+fn replace_folders_transactional<R, M>(
+    addons_path: &Path,
+    staging_path: &Path,
+    existing_folders: &[String],
+    installed_folders: &[String],
+    base_delay: Duration,
+    mut rename_fn: R,
+    mut move_fn: M,
+) -> Result<()>
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+    M: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    let mut to_replace = BTreeSet::new();
+    for f in existing_folders {
+        validate_folder_name(f)?;
+        to_replace.insert(f.clone());
+    }
+    for f in installed_folders {
+        validate_folder_name(f)?;
+        to_replace.insert(f.clone());
+    }
+
+    let txn_id = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let backup_dir = addons_path.join(format!(".wowrust_txn_{}_{}", std::process::id(), txn_id));
+    let mut backup_dir_created = false;
+    let mut moved_backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    // Phase 1: Move existing folders aside into a same-volume backup dir.
+    for folder in &to_replace {
+        let target = addons_path.join(folder);
+        if !target.exists() {
+            continue;
+        }
+        if !backup_dir_created {
+            fs::create_dir_all(&backup_dir)?;
+            backup_dir_created = true;
+        }
+        let backup_target = backup_dir.join(folder);
+        let res = retry_on_lock(
+            &format!("backing up '{}'", target.display()),
+            base_delay,
+            || rename_fn(&target, &backup_target),
+        );
+        if let Err(err) = res {
+            logging::error(
+                "installer",
+                format!(
+                    "Failed to back up '{}' during update ({err}); rolling back {} folder(s).",
+                    target.display(),
+                    moved_backups.len()
+                ),
+            );
+            rollback_backups(&moved_backups, &backup_dir, base_delay, &mut rename_fn);
+            return Err(map_wow_fs_error(err, &target, "replace"));
+        }
+        moved_backups.push((backup_target, target));
+    }
+
+    // Phase 2: Move newly staged folders into AddOns/.
+    let mut placed_folders: Vec<PathBuf> = Vec::new();
+    for folder in installed_folders {
+        let src = staging_path.join(folder);
+        let dst = addons_path.join(folder);
+        if !src.is_dir() {
+            continue;
+        }
+        if let Err(err) = move_fn(&src, &dst) {
+            logging::error(
+                "installer",
+                format!(
+                    "Failed to place updated folder '{}' ({err}); rolling back {} backup(s).",
+                    dst.display(),
+                    moved_backups.len()
+                ),
+            );
+            // Clean up the failed destination and any previously placed folders.
+            if dst.exists() {
+                let _ = remove_dir_all_with_retry(&dst, base_delay);
+            }
+            for placed in placed_folders.iter().rev() {
+                let _ = remove_dir_all_with_retry(placed, base_delay);
+            }
+            rollback_backups(&moved_backups, &backup_dir, base_delay, &mut rename_fn);
+            return Err(map_wow_fs_error(err, &dst, "install"));
+        }
+        placed_folders.push(dst);
+    }
+
+    // Phase 3: Commit succeeded; delete temporary backups.
+    if backup_dir_created && let Err(err) = remove_dir_all_with_retry(&backup_dir, base_delay) {
+        logging::warn(
+            "installer",
+            format!(
+                "Addon install succeeded, but temporary backup '{}' could not be removed yet: {err}",
+                backup_dir.display()
+            ),
+        );
+    }
+
     Ok(())
+}
+
+fn rollback_backups<R>(
+    moved_backups: &[(PathBuf, PathBuf)],
+    backup_dir: &Path,
+    base_delay: Duration,
+    rename_fn: &mut R,
+) where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    for (backup_path, orig_path) in moved_backups.iter().rev() {
+        if orig_path.exists() {
+            let _ = remove_dir_all_with_retry(orig_path, base_delay);
+        }
+        if let Err(restore_err) = retry_on_lock(
+            &format!("restoring backup '{}'", orig_path.display()),
+            base_delay,
+            || rename_fn(backup_path, orig_path),
+        ) {
+            logging::error(
+                "installer",
+                format!(
+                    "CRITICAL: Failed to restore backup '{}' -> '{}': {restore_err}",
+                    backup_path.display(),
+                    orig_path.display()
+                ),
+            );
+        } else {
+            logging::info(
+                "installer",
+                format!("Rolled back '{}' successfully.", orig_path.display()),
+            );
+        }
+    }
+    if backup_dir.exists() {
+        let _ = fs::remove_dir(backup_dir);
+    }
 }
 
 pub fn extract_and_validate_zip_sync(zip_path: &Path, staging_dir: &Path) -> Result<Vec<String>> {
@@ -243,30 +480,15 @@ pub async fn install_from_zip(
 
         let installed_folders = extract_and_validate_zip_sync(&zip_path, staging.path())?;
 
-        let mut to_replace = BTreeSet::new();
-        for f in &existing_folders {
-            validate_folder_name(f)?;
-            to_replace.insert(f.clone());
-        }
-        for f in &installed_folders {
-            validate_folder_name(f)?;
-            to_replace.insert(f.clone());
-        }
-
-        for folder in &to_replace {
-            let target = addons_path.join(folder);
-            if target.exists() {
-                fs::remove_dir_all(&target)?;
-            }
-        }
-
-        for folder in &installed_folders {
-            let src = staging.path().join(folder);
-            let dst = addons_path.join(folder);
-            if src.is_dir() {
-                move_or_copy_dir(&src, &dst)?;
-            }
-        }
+        replace_folders_transactional(
+            &addons_path,
+            staging.path(),
+            &existing_folders,
+            &installed_folders,
+            LOCK_RETRY_BASE_DELAY,
+            |src, dst| fs::rename(src, dst),
+            |src, dst| move_or_copy_dir(src, dst, LOCK_RETRY_BASE_DELAY),
+        )?;
 
         Ok(installed_folders)
     })
@@ -286,7 +508,8 @@ pub async fn uninstall_folders(addons_path: &Path, folders: &[String]) -> Result
         for folder in &folders {
             let target = addons_path.join(folder);
             if target.exists() {
-                fs::remove_dir_all(&target)?;
+                remove_dir_all_with_retry(&target, LOCK_RETRY_BASE_DELAY)
+                    .map_err(|err| map_wow_fs_error(err, &target, "uninstall"))?;
             }
         }
 
@@ -345,5 +568,175 @@ mod tests {
         assert_eq!(installed, vec!["MyAddon"]);
         assert!(!old_dir.join("old.lua").exists());
         assert!(old_dir.join("new.lua").is_file());
+    }
+
+    #[test]
+    fn detects_lock_errors_including_windows_sharing_codes() {
+        let perm = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(is_lock_error(&perm));
+
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        assert!(!is_lock_error(&not_found));
+
+        #[cfg(windows)]
+        {
+            assert!(is_lock_error(&io::Error::from_raw_os_error(
+                ERROR_SHARING_VIOLATION
+            )));
+            assert!(is_lock_error(&io::Error::from_raw_os_error(
+                ERROR_LOCK_VIOLATION
+            )));
+            assert!(!is_lock_error(&io::Error::from_raw_os_error(2)));
+        }
+    }
+
+    #[test]
+    fn retries_transient_lock_and_succeeds() {
+        let mut attempts = 0usize;
+        let result = retry_on_lock("test op", Duration::ZERO, || {
+            attempts += 1;
+            if attempts < 3 {
+                #[cfg(windows)]
+                return Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
+                #[cfg(not(windows))]
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(42)
+        })
+        .expect("should succeed on 3rd attempt");
+
+        assert_eq!(result, 42);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn locked_backup_aborts_cleanly_and_preserves_existing_addon() {
+        let tmp = StagingGuard::new("lock_backup").unwrap();
+        let addons = tmp.path().join("AddOns");
+        let staging = tmp.path().join("staging");
+        let existing = addons.join("MyAddon");
+        let staged = staging.join("MyAddon");
+        fs::create_dir_all(&existing).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(existing.join("original.lua"), b"original").unwrap();
+        fs::write(staged.join("updated.lua"), b"updated").unwrap();
+
+        let mut rename_calls = 0usize;
+        let err = replace_folders_transactional(
+            &addons,
+            &staging,
+            &[String::from("MyAddon")],
+            &[String::from("MyAddon")],
+            Duration::ZERO,
+            |_src, _dst| {
+                rename_calls += 1;
+                #[cfg(windows)]
+                return Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
+                #[cfg(not(windows))]
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            },
+            |src, dst| move_or_copy_dir(src, dst, Duration::ZERO),
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, WowError::LockedFile(_)));
+        assert_eq!(rename_calls, 1 + LOCK_RETRY_ATTEMPTS);
+        assert_eq!(
+            fs::read_to_string(existing.join("original.lua")).unwrap(),
+            "original"
+        );
+        assert!(!existing.join("updated.lua").exists());
+    }
+
+    #[test]
+    fn failed_placement_rolls_back_all_previously_backed_up_folders() {
+        let tmp = StagingGuard::new("rollback").unwrap();
+        let addons = tmp.path().join("AddOns");
+        let staging = tmp.path().join("staging");
+
+        for folder in ["AddonA", "AddonB"] {
+            let old = addons.join(folder);
+            let new = staging.join(folder);
+            fs::create_dir_all(&old).unwrap();
+            fs::create_dir_all(&new).unwrap();
+            fs::write(old.join("v1.lua"), format!("old-{folder}")).unwrap();
+            fs::write(new.join("v2.lua"), format!("new-{folder}")).unwrap();
+        }
+
+        let mut place_calls = 0usize;
+        let err = replace_folders_transactional(
+            &addons,
+            &staging,
+            &[String::from("AddonA"), String::from("AddonB")],
+            &[String::from("AddonA"), String::from("AddonB")],
+            Duration::ZERO,
+            |src, dst| fs::rename(src, dst),
+            |src, dst| {
+                place_calls += 1;
+                if place_calls == 2 {
+                    #[cfg(windows)]
+                    return Err(io::Error::from_raw_os_error(ERROR_LOCK_VIOLATION));
+                    #[cfg(not(windows))]
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                move_or_copy_dir(src, dst, Duration::ZERO)
+            },
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, WowError::LockedFile(_)));
+        for folder in ["AddonA", "AddonB"] {
+            assert_eq!(
+                fs::read_to_string(addons.join(folder).join("v1.lua")).unwrap(),
+                format!("old-{folder}"),
+                "{folder} should be restored intact"
+            );
+            assert!(
+                !addons.join(folder).join("v2.lua").exists(),
+                "{folder} should not contain partial v2 files"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn real_windows_locked_file_returns_locked_error_and_preserves_addon() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = StagingGuard::new("win_real_lock").unwrap();
+        let addons = tmp.path().join("AddOns");
+        let old_dir = addons.join("LockedAddon");
+        fs::create_dir_all(&old_dir).unwrap();
+        let locked_file_path = old_dir.join("data.lua");
+        fs::write(&locked_file_path, b"-- locked original").unwrap();
+
+        // Hold an exclusive handle with share_mode(0) so Windows rejects renaming/deleting the folder.
+        let _lock_handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked_file_path)
+            .expect("open file exclusively");
+
+        let zip_path = tmp.path().join("update.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut w = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.add_directory("LockedAddon/", opts).unwrap();
+            w.start_file("LockedAddon/new.lua", opts).unwrap();
+            w.write_all(b"-- new").unwrap();
+            w.finish().unwrap();
+        }
+
+        let err = install_from_zip(&zip_path, &addons, &[String::from("LockedAddon")])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, WowError::LockedFile(_)),
+            "expected LockedFile error, got {err:?}"
+        );
+        assert!(old_dir.join("data.lua").is_file());
+        assert!(!old_dir.join("new.lua").exists());
     }
 }

@@ -12,11 +12,13 @@ use iced::widget::{column, container, image, row, text};
 use iced::{Element, Length, Padding, Task, Theme};
 
 use crate::db::{
-    AddonActivity, AppSettingsSnapshot, Database, InstalledAddon, SETTING_CLOSE_TO_TRAY,
-    SETTING_CURSEFORGE_API_KEY, SETTING_DEFAULT_CHANNEL, SETTING_GITHUB_TOKEN, SETTING_SHOW_BG_ART,
-    SETTING_VIEW_MODE, SETTING_WAGO_API_KEY, SETTING_WOW_BASE_PATH, WowInstallation,
+    AddonActivity, AppSettingsSnapshot, CustomWowPath, Database, InstalledAddon,
+    SETTING_CLOSE_TO_TRAY, SETTING_CURSEFORGE_API_KEY, SETTING_DEFAULT_CHANNEL,
+    SETTING_GITHUB_TOKEN, SETTING_SHOW_BG_ART, SETTING_VIEW_MODE, SETTING_WAGO_API_KEY,
+    SETTING_WOW_BASE_PATH, WowInstallation,
 };
 use crate::images::{self, DecodedImage};
+use crate::logging;
 use crate::ops::{self, AddonDetailData, AddonTransferStage, AppSnapshot, ManualDownloadRequest};
 use crate::paths::AppPaths;
 use crate::providers::github::GitHubClient;
@@ -245,6 +247,12 @@ pub enum Message {
     TestWago,
     WagoTested(Result<String, String>),
     DetectClientsClicked,
+    OpenLogsFolder,
+    CustomWowPathInputChanged(String),
+    BrowseCustomWowFolderClicked,
+    CustomWowFolderPicked(Result<Option<String>, String>),
+    AddCustomWowFolderClicked,
+    RemoveCustomWowFolderClicked(String),
     DismissBanner,
     WindowCloseRequested(iced::window::Id),
     TrayAction(TrayAction),
@@ -277,10 +285,12 @@ pub struct App {
     pub(crate) banner: Option<(String, bool)>,
 
     pub(crate) installations: Vec<WowInstallation>,
+    pub(crate) custom_wow_paths: Vec<CustomWowPath>,
     pub(crate) active_installation_id: Option<i64>,
     pub(crate) addons: Vec<InstalledAddon>,
     pub(crate) activities: Vec<AddonActivity>,
     pub(crate) settings: AppSettingsSnapshot,
+    pub(crate) wow_running: Vec<String>,
 
     pub(crate) addon_filter: AddonFilter,
     pub(crate) addon_view_mode: AddonViewMode,
@@ -306,6 +316,8 @@ pub struct App {
     pub(crate) settings_github_token_input: String,
     pub(crate) settings_wow_path_input: String,
     pub(crate) settings_channel_input: ReleaseChannel,
+    pub(crate) custom_wow_path_input: String,
+    pub(crate) browsing_custom_folder: bool,
     pub(crate) logo_handle: image::Handle,
 
     fallback_client_icons: HashMap<ExpansionTheme, image::Handle>,
@@ -365,6 +377,17 @@ impl App {
             .map(|s| s.github_token)
             .filter(|t| !t.trim().is_empty());
 
+        let initial_wow_running = crate::wow::process::running_wow_processes();
+        if !initial_wow_running.is_empty() {
+            logging::warn(
+                "process",
+                format!(
+                    "World of Warcraft is running on startup: {}",
+                    initial_wow_running.join(", ")
+                ),
+            );
+        }
+
         let mut app = Self {
             paths: paths.clone(),
             page: Page::MyAddons,
@@ -372,10 +395,12 @@ impl App {
             last_status_note: initial_status,
             banner: None,
             installations: Vec::new(),
+            custom_wow_paths: Vec::new(),
             active_installation_id: None,
             addons: Vec::new(),
             activities: Vec::new(),
             settings: AppSettingsSnapshot::default(),
+            wow_running: initial_wow_running,
             addon_filter: AddonFilter::All,
             addon_view_mode: AddonViewMode::Cards,
             addon_search: String::new(),
@@ -396,6 +421,8 @@ impl App {
             settings_github_token_input: String::new(),
             settings_wow_path_input: crate::wow::detector::DEFAULT_WOW_BASE_PATH.to_string(),
             settings_channel_input: ReleaseChannel::Release,
+            custom_wow_path_input: String::new(),
+            browsing_custom_folder: false,
             logo_handle: image::Handle::from_bytes(LOGO_PNG.to_vec()),
             fallback_client_icons,
             client_icons: HashMap::new(),
@@ -655,12 +682,32 @@ impl App {
         )
     }
 
+    fn refresh_wow_running(&mut self) {
+        let now_running = crate::wow::process::running_wow_processes();
+        if now_running != self.wow_running {
+            if now_running.is_empty() {
+                logging::info("process", "World of Warcraft is no longer running.");
+            } else {
+                logging::warn(
+                    "process",
+                    format!(
+                        "Detected running World of Warcraft process(es): {}",
+                        now_running.join(", ")
+                    ),
+                );
+            }
+            self.wow_running = now_running;
+        }
+    }
+
     fn apply_snapshot(&mut self, snap: AppSnapshot) -> Task<Message> {
         self.installations = snap.installations;
+        self.custom_wow_paths = snap.custom_wow_paths;
         self.active_installation_id = snap.active_installation_id;
         self.addons = snap.addons;
         self.activities = snap.activities;
         self.settings = snap.settings;
+        self.refresh_wow_running();
 
         self.addon_view_mode = AddonViewMode::from_str_lossy(&self.settings.addon_view_mode);
         self.settings_wow_path_input = self.settings.wow_base_path.clone();
@@ -758,6 +805,8 @@ impl App {
                     }
                     Err(err) => {
                         self.startup_check_pending = false;
+                        self.refresh_wow_running();
+                        logging::error("ui", format!("Operation failed: {err}"));
                         self.banner = Some((err, true));
                         Task::none()
                     }
@@ -788,6 +837,8 @@ impl App {
                             Task::none()
                         }
                         Err(err) => {
+                            self.refresh_wow_running();
+                            logging::error("ui", format!("Addon transfer failed: {err}"));
                             self.banner = Some((err, true));
                             Task::none()
                         }
@@ -846,6 +897,7 @@ impl App {
                 if self.busy_text.is_some() {
                     return Task::none();
                 }
+                self.refresh_wow_running();
                 self.busy_text = Some(
                     "Scanning AddOns across CurseForge, Wago, WoWInterface, & GitHub..."
                         .to_string(),
@@ -863,6 +915,7 @@ impl App {
                 if self.busy_text.is_some() {
                     return Task::none();
                 }
+                self.refresh_wow_running();
                 self.busy_text = Some(
                     "Checking CurseForge, Wago, WoWInterface, & GitHub for updates...".to_string(),
                 );
@@ -894,6 +947,7 @@ impl App {
                 if targets.is_empty() {
                     return Task::none();
                 }
+                self.refresh_wow_running();
                 for addon in &targets {
                     if let Some(ref ext_id) = addon.external_id {
                         self.addon_transfers.insert(
@@ -948,6 +1002,7 @@ impl App {
                 let Some(ext_id) = addon.external_id.clone() else {
                     return Task::none();
                 };
+                self.refresh_wow_running();
                 let inst_id = addon.installation_id;
                 let ch = ReleaseChannel::from_str_lossy(&addon.release_channel);
                 self.spawn_single_addon_transfer(
@@ -962,6 +1017,7 @@ impl App {
                 let Some(ext_id) = addon.external_id.clone() else {
                     return Task::none();
                 };
+                self.refresh_wow_running();
                 let inst_id = addon.installation_id;
                 let ch = ReleaseChannel::from_str_lossy(&addon.release_channel);
                 self.spawn_manual_addon_transfer(
@@ -1438,6 +1494,76 @@ impl App {
                 Task::perform(ops::detect_clients(paths, inst_id), |res| {
                     Message::SnapshotLoaded(Box::new(res))
                 })
+            }
+            Message::OpenLogsFolder => {
+                if let Err(err) = open::that(&self.paths.logs_dir) {
+                    logging::warn(
+                        "ui",
+                        format!(
+                            "Failed to open logs folder '{}': {err}",
+                            self.paths.logs_dir.display()
+                        ),
+                    );
+                    self.banner = Some((format!("Could not open logs folder: {err}"), true));
+                }
+                Task::none()
+            }
+            Message::CustomWowPathInputChanged(val) => {
+                self.custom_wow_path_input = val;
+                Task::none()
+            }
+            Message::BrowseCustomWowFolderClicked => {
+                if self.browsing_custom_folder {
+                    return Task::none();
+                }
+                self.browsing_custom_folder = true;
+                Task::perform(ops::browse_for_wow_folder(), Message::CustomWowFolderPicked)
+            }
+            Message::CustomWowFolderPicked(res) => {
+                self.browsing_custom_folder = false;
+                match res {
+                    Ok(Some(path)) => {
+                        self.custom_wow_path_input = path;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        logging::warn("custom_folder", format!("Folder picker error: {err}"));
+                        self.banner = Some((err, true));
+                    }
+                }
+                Task::none()
+            }
+            Message::AddCustomWowFolderClicked => {
+                if self.busy_text.is_some() {
+                    return Task::none();
+                }
+                let raw = self.custom_wow_path_input.trim().to_string();
+                if raw.is_empty() {
+                    self.banner = Some((
+                        "Enter or browse to a World of Warcraft folder path first.".to_string(),
+                        true,
+                    ));
+                    return Task::none();
+                }
+                self.busy_text = Some("Validating and adding custom WoW folder...".to_string());
+                let paths = self.paths.clone();
+                let inst_id = self.active_installation_id;
+                self.custom_wow_path_input.clear();
+                Task::perform(ops::add_custom_wow_folder(paths, raw, inst_id), |res| {
+                    Message::SnapshotLoaded(Box::new(res))
+                })
+            }
+            Message::RemoveCustomWowFolderClicked(source_path) => {
+                if self.busy_text.is_some() {
+                    return Task::none();
+                }
+                self.busy_text = Some("Removing custom WoW folder from WowRust...".to_string());
+                let paths = self.paths.clone();
+                let inst_id = self.active_installation_id;
+                Task::perform(
+                    ops::remove_custom_wow_folder(paths, source_path, inst_id),
+                    |res| Message::SnapshotLoaded(Box::new(res)),
+                )
             }
             Message::DismissBanner => {
                 self.banner = None;
