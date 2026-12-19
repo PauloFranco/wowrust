@@ -11,14 +11,17 @@ use iced::stream;
 use iced::widget::{column, container, image, row, text};
 use iced::{Element, Length, Padding, Task, Theme};
 
+use crate::autostart;
 use crate::db::{
-    AddonActivity, AppSettingsSnapshot, CustomWowPath, Database, InstalledAddon,
-    SETTING_CLOSE_TO_TRAY, SETTING_CURSEFORGE_API_KEY, SETTING_DEFAULT_CHANNEL,
-    SETTING_GITHUB_TOKEN, SETTING_SHOW_BG_ART, SETTING_VIEW_MODE, SETTING_WAGO_API_KEY,
-    SETTING_WOW_BASE_PATH, WowInstallation,
+    AddonActivity, AppSettingsSnapshot, BackgroundCheckInterval, CustomWowPath, Database,
+    InstalledAddon, SETTING_BACKGROUND_CHECK_INTERVAL, SETTING_CLOSE_TO_TRAY,
+    SETTING_CURSEFORGE_API_KEY, SETTING_DEFAULT_CHANNEL, SETTING_GITHUB_TOKEN, SETTING_SHOW_BG_ART,
+    SETTING_START_WITH_WINDOWS, SETTING_TOAST_NOTIFICATIONS, SETTING_VIEW_MODE,
+    SETTING_WAGO_API_KEY, SETTING_WOW_BASE_PATH, WowInstallation,
 };
 use crate::images::{self, DecodedImage};
 use crate::logging;
+use crate::offline::OfflineState;
 use crate::ops::{self, AddonDetailData, AddonTransferStage, AppSnapshot, ManualDownloadRequest};
 use crate::paths::AppPaths;
 use crate::providers::github::GitHubClient;
@@ -241,6 +244,16 @@ pub enum Message {
     SettingsWowPathChanged(String),
     SettingsDefaultChannelChanged(ReleaseChannel),
     SettingsCloseToTrayToggled(bool),
+    SettingsBackgroundIntervalChanged(BackgroundCheckInterval),
+    SettingsToastNotificationsToggled(bool),
+    SettingsStartWithWindowsToggled(bool),
+    ExportProfileClicked,
+    ImportProfileClicked,
+    ProfileExportFinished(Result<Option<std::path::PathBuf>, String>),
+    ProfileImportFinished(Box<Result<Option<AppSnapshot>, String>>),
+    BackgroundCheckTick,
+    RetryOfflineConnection,
+    WindowEvent(iced::window::Id, iced::window::Event),
     SaveSettings,
     TestCurseForge,
     CurseForgeTested(Result<String, String>),
@@ -330,6 +343,12 @@ pub struct App {
     startup_check_pending: bool,
     last_badge_count: Option<usize>,
     pub(crate) app_update_state: AppUpdateState,
+    pub(crate) offline: OfflineState,
+    start_minimized: bool,
+    background_check_in_flight: bool,
+    notify_on_next_snapshot: bool,
+    expect_network_result: bool,
+    notified_update_keys: HashSet<String>,
 }
 
 impl App {
@@ -433,6 +452,12 @@ impl App {
             startup_check_pending: true,
             last_badge_count: None,
             app_update_state: initial_update_state,
+            offline: OfflineState::online(),
+            start_minimized: std::env::args().any(|arg| arg == "--minimized"),
+            background_check_in_flight: false,
+            notify_on_next_snapshot: false,
+            expect_network_result: false,
+            notified_update_keys: HashSet::new(),
         };
 
         let snap_task = Task::perform(
@@ -505,10 +530,18 @@ impl App {
     }
 
     pub fn subscription(&self) -> iced::Subscription<Message> {
-        iced::Subscription::batch([
+        let mut subs = vec![
             iced::window::close_requests().map(Message::WindowCloseRequested),
+            iced::window::events().map(|(id, event)| Message::WindowEvent(id, event)),
             tray::subscription().map(Message::TrayAction),
-        ])
+        ];
+        if let Some(interval) =
+            BackgroundCheckInterval::from_setting(&self.settings.background_check_interval)
+                .duration()
+        {
+            subs.push(iced::time::every(interval).map(|_| Message::BackgroundCheckTick));
+        }
+        iced::Subscription::batch(subs)
     }
 
     fn refresh_client_icons(&mut self) {
@@ -707,6 +740,7 @@ impl App {
         self.addons = snap.addons;
         self.activities = snap.activities;
         self.settings = snap.settings;
+        self.settings.start_with_windows = autostart::is_enabled();
         self.refresh_wow_running();
 
         self.addon_view_mode = AddonViewMode::from_str_lossy(&self.settings.addon_view_mode);
@@ -767,13 +801,60 @@ impl App {
         })
     }
 
+    fn maybe_notify_new_updates(&mut self) {
+        if !self.settings.toast_notifications {
+            return;
+        }
+        let updates: Vec<&InstalledAddon> = self.addons.iter().filter(|a| a.has_update()).collect();
+        let current: HashSet<String> = updates
+            .iter()
+            .map(|addon| {
+                tray::update_identity_key(
+                    &addon.provider,
+                    addon
+                        .external_id
+                        .as_deref()
+                        .unwrap_or(&addon.primary_folder),
+                    addon.latest_version.as_deref(),
+                )
+            })
+            .collect();
+        let has_new = current
+            .iter()
+            .any(|key| !self.notified_update_keys.contains(key));
+        if has_new {
+            let names: Vec<String> = updates.iter().map(|addon| addon.name.clone()).collect();
+            if let Some((title, body)) =
+                tray::format_updates_available_notification(names.len(), &names)
+            {
+                tray::show_notification(&title, &body);
+            }
+        }
+        self.notified_update_keys = current;
+    }
+
+    fn persist_bool_setting(&self, key: &str, enabled: bool) {
+        if let Ok(db) = Database::open(&self.paths.db_path) {
+            let _ = db.set_setting(key, Some(if enabled { "true" } else { "false" }));
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SnapshotLoaded(result) => {
                 self.busy_text = None;
+                self.background_check_in_flight = false;
                 match *result {
                     Ok(snap) => {
+                        if self.expect_network_result {
+                            self.offline.observe_success();
+                            self.expect_network_result = false;
+                        }
                         let snap_task = self.apply_snapshot(snap);
+                        if self.notify_on_next_snapshot {
+                            self.maybe_notify_new_updates();
+                            self.notify_on_next_snapshot = false;
+                        }
                         if self.startup_check_pending {
                             self.startup_check_pending = false;
                             if let Some(inst_id) = self.active_installation_id {
@@ -783,6 +864,7 @@ impl App {
                                         "Scanning AddOns across CurseForge, Wago, WoWInterface, & GitHub..."
                                             .to_string(),
                                     );
+                                    self.expect_network_result = true;
                                     let scan_task = Task::perform(
                                         async move { ops::scan_installation(paths, inst_id).await },
                                         |res| Message::SnapshotLoaded(Box::new(res)),
@@ -793,6 +875,8 @@ impl App {
                                         "Checking CurseForge, Wago, WoWInterface, & GitHub for updates..."
                                             .to_string(),
                                     );
+                                    self.expect_network_result = true;
+                                    self.notify_on_next_snapshot = true;
                                     let check_task = Task::perform(
                                         async move { ops::check_updates(paths, inst_id).await },
                                         |res| Message::SnapshotLoaded(Box::new(res)),
@@ -805,9 +889,19 @@ impl App {
                     }
                     Err(err) => {
                         self.startup_check_pending = false;
+                        self.notify_on_next_snapshot = false;
+                        self.expect_network_result = false;
                         self.refresh_wow_running();
-                        logging::error("ui", format!("Operation failed: {err}"));
-                        self.banner = Some((err, true));
+                        if crate::offline::is_network_unreachable_error(&err) {
+                            self.offline.observe_error(&err);
+                            self.last_status_note =
+                                "Offline mode: addon providers are unreachable.".to_string();
+                            logging::warn("offline", format!("Providers unreachable: {err}"));
+                        } else {
+                            self.offline.observe_error(&err);
+                            logging::error("ui", format!("Operation failed: {err}"));
+                            self.banner = Some((err, true));
+                        }
                         Task::none()
                     }
                 }
@@ -831,15 +925,26 @@ impl App {
                     self.addon_transfers.remove(&key);
                     self.manual_watch_cancels.remove(&key);
                     match *result {
-                        Ok(snap) => self.apply_snapshot(snap),
+                        Ok(snap) => {
+                            self.offline.observe_success();
+                            self.apply_snapshot(snap)
+                        }
                         Err(err) if err == "MANUAL_WATCH_CANCELLED" => {
                             self.last_status_note = "Manual download watch cancelled.".to_string();
                             Task::none()
                         }
                         Err(err) => {
                             self.refresh_wow_running();
-                            logging::error("ui", format!("Addon transfer failed: {err}"));
-                            self.banner = Some((err, true));
+                            if crate::offline::is_network_unreachable_error(&err) {
+                                self.offline.observe_error(&err);
+                                self.last_status_note =
+                                    "Offline mode: addon providers are unreachable.".to_string();
+                                logging::warn("offline", format!("Transfer failed offline: {err}"));
+                            } else {
+                                self.offline.observe_error(&err);
+                                logging::error("ui", format!("Addon transfer failed: {err}"));
+                                self.banner = Some((err, true));
+                            }
                             Task::none()
                         }
                     }
@@ -902,6 +1007,7 @@ impl App {
                     "Scanning AddOns across CurseForge, Wago, WoWInterface, & GitHub..."
                         .to_string(),
                 );
+                self.expect_network_result = true;
                 let paths = self.paths.clone();
                 Task::perform(
                     async move { ops::scan_installation(paths, inst_id).await },
@@ -919,6 +1025,7 @@ impl App {
                 self.busy_text = Some(
                     "Checking CurseForge, Wago, WoWInterface, & GitHub for updates...".to_string(),
                 );
+                self.expect_network_result = true;
                 let paths = self.paths.clone();
                 Task::perform(
                     async move { ops::check_updates(paths, inst_id).await },
@@ -1309,6 +1416,7 @@ impl App {
                 self.busy_text = None;
                 match result {
                     Ok(list) => {
+                        self.offline.observe_success();
                         let urls: Vec<String> = list
                             .iter()
                             .filter_map(|r| r.thumbnail_url.clone())
@@ -1317,7 +1425,14 @@ impl App {
                         self.queue_image_fetches(urls, 96)
                     }
                     Err(err) => {
-                        self.banner = Some((err, true));
+                        if crate::offline::is_network_unreachable_error(&err) {
+                            self.offline.observe_error(&err);
+                            self.last_status_note =
+                                "Offline mode: addon providers are unreachable.".to_string();
+                        } else {
+                            self.offline.observe_error(&err);
+                            self.banner = Some((err, true));
+                        }
                         Task::none()
                     }
                 }
@@ -1388,11 +1503,164 @@ impl App {
             }
             Message::SettingsCloseToTrayToggled(enabled) => {
                 self.settings.close_to_tray = enabled;
+                self.persist_bool_setting(SETTING_CLOSE_TO_TRAY, enabled);
+                Task::none()
+            }
+            Message::SettingsBackgroundIntervalChanged(interval) => {
+                self.settings.background_check_interval = interval.as_setting().to_string();
                 if let Ok(db) = Database::open(&self.paths.db_path) {
                     let _ = db.set_setting(
-                        SETTING_CLOSE_TO_TRAY,
-                        Some(if enabled { "true" } else { "false" }),
+                        SETTING_BACKGROUND_CHECK_INTERVAL,
+                        Some(interval.as_setting()),
                     );
+                }
+                Task::none()
+            }
+            Message::SettingsToastNotificationsToggled(enabled) => {
+                self.settings.toast_notifications = enabled;
+                self.persist_bool_setting(SETTING_TOAST_NOTIFICATIONS, enabled);
+                Task::none()
+            }
+            Message::SettingsStartWithWindowsToggled(enabled) => {
+                let result = if enabled {
+                    autostart::enable()
+                } else {
+                    autostart::disable()
+                };
+                match result {
+                    Ok(()) => {
+                        self.settings.start_with_windows = autostart::is_enabled();
+                        self.persist_bool_setting(
+                            SETTING_START_WITH_WINDOWS,
+                            self.settings.start_with_windows,
+                        );
+                    }
+                    Err(err) => {
+                        self.settings.start_with_windows = autostart::is_enabled();
+                        self.banner = Some((err.to_string(), true));
+                    }
+                }
+                Task::none()
+            }
+            Message::ExportProfileClicked => {
+                let Some(inst_id) = self.active_installation_id else {
+                    self.banner = Some((
+                        "Select a WoW installation before exporting a profile.".to_string(),
+                        true,
+                    ));
+                    return Task::none();
+                };
+                if self.busy_text.is_some() {
+                    return Task::none();
+                }
+                self.busy_text = Some("Exporting addon profile...".to_string());
+                let paths = self.paths.clone();
+                Task::perform(
+                    ops::export_profile_with_picker(paths, inst_id),
+                    Message::ProfileExportFinished,
+                )
+            }
+            Message::ImportProfileClicked => {
+                let Some(inst_id) = self.active_installation_id else {
+                    self.banner = Some((
+                        "Select a WoW installation before importing a profile.".to_string(),
+                        true,
+                    ));
+                    return Task::none();
+                };
+                if self.busy_text.is_some() {
+                    return Task::none();
+                }
+                self.busy_text = Some("Importing addon profile...".to_string());
+                self.expect_network_result = true;
+                let paths = self.paths.clone();
+                Task::perform(
+                    async move { ops::import_profile_with_picker(paths, inst_id).await },
+                    |res| Message::ProfileImportFinished(Box::new(res)),
+                )
+            }
+            Message::ProfileExportFinished(result) => {
+                self.busy_text = None;
+                match result {
+                    Ok(Some(path)) => {
+                        let msg = format!("Exported addon profile to '{}'.", path.display());
+                        self.last_status_note = msg.clone();
+                        self.banner = Some((msg, false));
+                    }
+                    Ok(None) => {
+                        self.last_status_note = "Profile export cancelled.".to_string();
+                    }
+                    Err(err) => {
+                        self.banner = Some((err, true));
+                    }
+                }
+                Task::none()
+            }
+            Message::ProfileImportFinished(result) => {
+                self.busy_text = None;
+                match *result {
+                    Ok(Some(snap)) => {
+                        self.expect_network_result = false;
+                        self.offline.observe_success();
+                        let summary = snap.message.clone();
+                        let task = self.apply_snapshot(snap);
+                        if let Some(msg) = summary {
+                            self.banner = Some((msg, false));
+                        }
+                        task
+                    }
+                    Ok(None) => {
+                        self.expect_network_result = false;
+                        self.last_status_note = "Profile import cancelled.".to_string();
+                        Task::none()
+                    }
+                    Err(err) => {
+                        self.expect_network_result = false;
+                        if crate::offline::is_network_unreachable_error(&err) {
+                            self.offline.observe_error(&err);
+                            self.last_status_note =
+                                "Offline mode: addon providers are unreachable.".to_string();
+                        } else {
+                            self.offline.observe_error(&err);
+                            self.banner = Some((err, true));
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::BackgroundCheckTick => {
+                let Some(inst_id) = self.active_installation_id else {
+                    return Task::none();
+                };
+                if self.busy_text.is_some() || self.background_check_in_flight {
+                    return Task::none();
+                }
+                if !self.addons.iter().any(|a| a.external_id.is_some()) {
+                    return Task::none();
+                }
+                self.background_check_in_flight = true;
+                self.expect_network_result = true;
+                self.notify_on_next_snapshot = true;
+                let paths = self.paths.clone();
+                Task::perform(
+                    async move { ops::check_updates(paths, inst_id).await },
+                    |res| Message::SnapshotLoaded(Box::new(res)),
+                )
+            }
+            Message::RetryOfflineConnection => {
+                if self.busy_text.is_some() || self.background_check_in_flight {
+                    return Task::none();
+                }
+                if self.active_installation_id.is_some() {
+                    self.update(Message::CheckUpdatesClicked)
+                } else {
+                    self.update(Message::DetectClientsClicked)
+                }
+            }
+            Message::WindowEvent(id, event) => {
+                if self.start_minimized && matches!(event, iced::window::Event::Opened { .. }) {
+                    self.start_minimized = false;
+                    return iced::window::set_mode(id, iced::window::Mode::Hidden);
                 }
                 Task::none()
             }
@@ -1443,6 +1711,26 @@ impl App {
                             "false"
                         }),
                     );
+                    let _ = db.set_setting(
+                        SETTING_BACKGROUND_CHECK_INTERVAL,
+                        Some(self.settings.background_check_interval.as_str()),
+                    );
+                    let _ = db.set_setting(
+                        SETTING_TOAST_NOTIFICATIONS,
+                        Some(if self.settings.toast_notifications {
+                            "true"
+                        } else {
+                            "false"
+                        }),
+                    );
+                    let _ = db.set_setting(
+                        SETTING_START_WITH_WINDOWS,
+                        Some(if self.settings.start_with_windows {
+                            "true"
+                        } else {
+                            "false"
+                        }),
+                    );
                 }
                 let paths = self.paths.clone();
                 let inst_id = self.active_installation_id;
@@ -1470,8 +1758,20 @@ impl App {
             Message::CurseForgeTested(res) | Message::WagoTested(res) => {
                 self.busy_text = None;
                 match res {
-                    Ok(msg) => self.banner = Some((msg, false)),
-                    Err(err) => self.banner = Some((err, true)),
+                    Ok(msg) => {
+                        self.offline.observe_success();
+                        self.banner = Some((msg, false));
+                    }
+                    Err(err) => {
+                        if crate::offline::is_network_unreachable_error(&err) {
+                            self.offline.observe_error(&err);
+                            self.last_status_note =
+                                "Offline mode: addon providers are unreachable.".to_string();
+                        } else {
+                            self.offline.observe_error(&err);
+                            self.banner = Some((err, true));
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -1489,6 +1789,7 @@ impl App {
                     return Task::none();
                 }
                 self.busy_text = Some("Detecting World of Warcraft installations...".to_string());
+                self.expect_network_result = true;
                 let paths = self.paths.clone();
                 let inst_id = self.active_installation_id;
                 Task::perform(ops::detect_clients(paths, inst_id), |res| {
@@ -1646,6 +1947,9 @@ impl App {
                     Task::none()
                 }
                 AppUpdateEvent::Error { message, manual } => {
+                    if crate::offline::is_network_unreachable_error(&message) {
+                        self.offline.observe_error(&message);
+                    }
                     if manual {
                         self.banner = Some((format!("App update check failed: {message}"), true));
                     }

@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::Utc;
 
 use crate::db::{Database, InstalledAddon, UpsertAddon};
+use crate::offline;
 use crate::ops::{
     AppSnapshot, MOD_BATCH_CHUNK_SIZE, compute_addon_status, is_update_available, load_snapshot,
     non_empty_token, resolve_latest_file, wowi_cache_path,
@@ -17,9 +18,14 @@ use crate::providers::wago::{self, WagoClient};
 use crate::providers::wowinterface::{WoWInterfaceClient, WowiListEntry};
 use crate::providers::{ProviderError, ReleaseChannel, RemoteAddon, RemoteFile};
 
-fn surface_rate_limit(err: ProviderError) -> Result<(), String> {
-    if err.is_rate_limited() {
-        Err(err.to_string())
+fn map_provider_err(err: ProviderError) -> String {
+    err.to_string()
+}
+
+/// Surface rate-limits and offline/connectivity failures; ignore other per-addon errors.
+fn surface_check_failure(err: ProviderError) -> Result<(), String> {
+    if err.is_rate_limited() || offline::is_offline_provider_error(&err) {
+        Err(map_provider_err(err))
     } else {
         Ok(())
     }
@@ -134,7 +140,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
             let batch = client
                 .get_addons_batch(chunk)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(map_provider_err)?;
             for r in batch {
                 remote_map.insert(r.external_id.clone(), r);
             }
@@ -177,7 +183,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
         let entries = client
             .get_filelist(&wowi_cache_path(&paths))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(map_provider_err)?;
         let by_id: HashMap<String, &WowiListEntry> =
             entries.iter().map(|e| (e.id.to_string(), e)).collect();
 
@@ -201,7 +207,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
                 match client.get_addon(ext_id).await {
                     Ok(detail) => detail,
                     Err(err) => {
-                        surface_rate_limit(err)?;
+                        surface_check_failure(err)?;
                         list_remote
                     }
                 }
@@ -231,7 +237,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
             let batch = client
                 .get_recents(&installation.flavor, chunk)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(map_provider_err)?;
             remote_map.extend(batch);
         }
 
@@ -271,7 +277,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
                         updates += 1;
                     }
                 }
-                Err(err) => surface_rate_limit(err)?,
+                Err(err) => surface_check_failure(err)?,
             }
         }
     }
@@ -280,7 +286,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
         tracked.iter().filter(|a| a.provider == "tukui").collect();
     if !tukui_tracked.is_empty() {
         let client = TukUiClient::new().map_err(|e| e.to_string())?;
-        let catalog = client.list_addons().await.map_err(|e| e.to_string())?;
+        let catalog = client.list_addons().await.map_err(map_provider_err)?;
         let by_id: HashMap<String, RemoteAddon> = catalog
             .into_iter()
             .map(|r| (r.external_id.clone(), r))
@@ -297,7 +303,7 @@ pub async fn check_updates(paths: AppPaths, installation_id: i64) -> Result<AppS
                 match client.get_addon(&slug).await {
                     Ok(remote) => remote,
                     Err(err) => {
-                        surface_rate_limit(err)?;
+                        surface_check_failure(err)?;
                         continue;
                     }
                 }

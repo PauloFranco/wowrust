@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod install;
+pub mod profile;
 pub mod scan;
 pub mod update;
 pub mod watch;
@@ -24,6 +25,7 @@ pub use catalog::{
     test_wago_key,
 };
 pub use install::{install_or_update_addon_with_progress, uninstall_addon};
+pub use profile::{export_profile_with_picker, import_profile_with_picker};
 pub use scan::scan_installation;
 pub use update::check_updates;
 pub use watch::{ManualDownloadRequest, manual_download_and_install_with_progress};
