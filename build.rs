@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo::rerun-if-changed=Cargo.toml");
     println!("cargo::rerun-if-changed=assets/wowrust.ico");
 
     #[cfg(target_os = "windows")]
@@ -12,8 +13,8 @@ fn main() {
                 "FileDescription",
                 "WowRust — World of Warcraft Addon Updater",
             );
-            res.set("ProductVersion", "0.7.0");
-            res.set("FileVersion", "0.7.0");
+            res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
+            res.set("FileVersion", env!("CARGO_PKG_VERSION"));
             if let Err(err) = res.compile() {
                 println!("cargo:warning=winresource skipped: {err}");
             }

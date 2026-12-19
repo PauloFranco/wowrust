@@ -1,13 +1,12 @@
 //! Safe atomic addon archive validation, extraction, replacement,
-//! uninstall, and sandbox provisioning pipeline (no backup zips created).
+//! and uninstall pipeline (no backup zips created).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use super::{Result, WowError};
@@ -295,86 +294,6 @@ pub async fn uninstall_folders(addons_path: &Path, folders: &[String]) -> Result
     })
     .await
     .map_err(|e| WowError::TaskJoin(e.to_string()))?
-}
-
-pub async fn create_sandbox(
-    source_addons_path: &Path,
-    sandbox_addons_path: &Path,
-    preferred_names: &[&str],
-    max_addons: usize,
-) -> Result<Vec<String>> {
-    let source_addons_path = source_addons_path.to_path_buf();
-    let sandbox_addons_path = sandbox_addons_path.to_path_buf();
-    let preferred: Vec<String> = preferred_names.iter().map(|s| s.to_string()).collect();
-
-    tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
-        if !source_addons_path.is_dir() {
-            return Err(WowError::NotFound(format!(
-                "Source AddOns path does not exist: {}",
-                source_addons_path.display()
-            )));
-        }
-        fs::create_dir_all(&sandbox_addons_path)?;
-
-        let mut available: Vec<String> = Vec::new();
-        for entry in fs::read_dir(&source_addons_path)? {
-            let entry = entry?;
-            if !entry.path().is_dir() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
-                continue;
-            };
-            if name.starts_with('.') {
-                continue;
-            }
-            available.push(name);
-        }
-        available.sort_by_key(|a| a.to_ascii_lowercase());
-
-        let mut selected = Vec::new();
-        let mut seen = HashSet::new();
-
-        for pref in &preferred {
-            if selected.len() >= max_addons {
-                break;
-            }
-            if let Some(found) = available.iter().find(|n| n.eq_ignore_ascii_case(pref))
-                && seen.insert(found.clone())
-            {
-                selected.push(found.clone());
-            }
-        }
-
-        for name in &available {
-            if selected.len() >= max_addons {
-                break;
-            }
-            if seen.insert(name.clone()) {
-                selected.push(name.clone());
-            }
-        }
-
-        for name in &selected {
-            let src = source_addons_path.join(name);
-            let dst = sandbox_addons_path.join(name);
-            if dst.exists() {
-                fs::remove_dir_all(&dst)?;
-            }
-            copy_dir_recursive(&src, &dst)?;
-        }
-
-        // Touch WalkDir usage check cleanly
-        let _ = WalkDir::new(&sandbox_addons_dir_or_dummy(&sandbox_addons_path)).max_depth(0);
-
-        Ok(selected)
-    })
-    .await
-    .map_err(|e| WowError::TaskJoin(e.to_string()))?
-}
-
-fn sandbox_addons_dir_or_dummy(p: &Path) -> PathBuf {
-    p.to_path_buf()
 }
 
 #[cfg(test)]

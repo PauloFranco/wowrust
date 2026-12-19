@@ -63,7 +63,9 @@ fn texture_for(kind: OrnateKind) -> Option<iced::widget::image::Handle> {
         OrnateKind::StonePanel => Some(a.stone_tile.clone()),
         OrnateKind::WoodBar => Some(a.wood_bar.clone()),
         OrnateKind::UpdateCard { .. } => Some(a.wood_card_ornate.clone()),
-        OrnateKind::ActiveNav | OrnateKind::ActiveClient | OrnateKind::WarcraftButton { .. } => None,
+        OrnateKind::ActiveNav | OrnateKind::ActiveClient | OrnateKind::WarcraftButton { .. } => {
+            None
+        }
     }
 }
 
@@ -134,48 +136,6 @@ pub fn wc_button<'a, M: 'a + Clone>(
     )
 }
 
-struct DiamondBadge {
-    palette: ThemePalette,
-    size: f32,
-}
-
-impl<Message> canvas::Program<Message> for DiamondBadge {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let r = (self.size * 0.44).min(bounds.width.min(bounds.height) * 0.46).max(2.0);
-        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
-        draw_diamond_gem(
-            &mut frame,
-            center,
-            r,
-            self.palette.trim,
-            self.palette.accent,
-            self.palette.gem_light,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-pub fn diamond_gem_badge<'a, M: 'a>(palette: ThemePalette, size: f32) -> Element<'a, M> {
-    let side = size.max(6.0);
-    canvas_widget(DiamondBadge {
-        palette,
-        size: side,
-    })
-    .width(Length::Fixed(side))
-    .height(Length::Fixed(side))
-    .into()
-}
-
 impl<Message> canvas::Program<Message> for OrnateSurface {
     type State = HoverState;
 
@@ -191,7 +151,10 @@ impl<Message> canvas::Program<Message> for OrnateSurface {
             OrnateKind::WoodCard
                 | OrnateKind::UpdateCard { .. }
                 | OrnateKind::ActiveNav
-                | OrnateKind::WarcraftButton { disabled: false, .. }
+                | OrnateKind::WarcraftButton {
+                    disabled: false,
+                    ..
+                }
         );
         if !tracks_hover {
             return None;
@@ -218,7 +181,13 @@ impl<Message> canvas::Program<Message> for OrnateSurface {
                 }
             }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                if matches!(self.kind, OrnateKind::WarcraftButton { disabled: false, .. }) =>
+                if matches!(
+                    self.kind,
+                    OrnateKind::WarcraftButton {
+                        disabled: false,
+                        ..
+                    }
+                ) =>
             {
                 if cursor.land().is_over(bounds) && !state.pressed {
                     state.pressed = true;
@@ -227,7 +196,13 @@ impl<Message> canvas::Program<Message> for OrnateSurface {
                 None
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if matches!(self.kind, OrnateKind::WarcraftButton { disabled: false, .. }) =>
+                if matches!(
+                    self.kind,
+                    OrnateKind::WarcraftButton {
+                        disabled: false,
+                        ..
+                    }
+                ) =>
             {
                 if state.pressed {
                     state.pressed = false;
@@ -341,7 +316,13 @@ fn draw_warcraft_sidebar(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePale
     frame.fill(&rect, vig);
 
     // Subtle expansion stone wash & soft radial blooms.
-    frame.fill(&rect, Color { a: 0.06, ..p.accent_deep });
+    frame.fill(
+        &rect,
+        Color {
+            a: 0.06,
+            ..p.accent_deep
+        },
+    );
 
     draw_radial_glow(
         frame,
@@ -399,7 +380,10 @@ fn draw_brand_plaque(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette)
     frame.stroke(
         &rect,
         canvas::Stroke::default()
-            .with_color(Color { a: 0.55, ..BRONZE_BRAND })
+            .with_color(Color {
+                a: 0.55,
+                ..BRONZE_BRAND
+            })
             .with_width(1.0),
     );
 }
@@ -421,7 +405,13 @@ fn draw_main_stone_frame(
     frame.fill(&full_rect, veil);
 
     // Subtle expansion stone wash.
-    frame.fill(&full_rect, Color { a: 0.05, ..p.accent_deep });
+    frame.fill(
+        &full_rect,
+        Color {
+            a: 0.05,
+            ..p.accent_deep
+        },
+    );
 
     if show_atmosphere {
         draw_radial_glow(
@@ -472,8 +462,14 @@ fn draw_wood_card(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette, ho
 
     // Darken the weathered wood grain cleanly so white addon titles and Warcraft slots pop.
     let veil = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
-        .add_stop(0.0, Color::from_rgba8(0x14, 0x0F, 0x0C, if hovered { 0.22 } else { 0.30 }))
-        .add_stop(1.0, Color::from_rgba8(0x0B, 0x08, 0x07, if hovered { 0.40 } else { 0.50 }));
+        .add_stop(
+            0.0,
+            Color::from_rgba8(0x14, 0x0F, 0x0C, if hovered { 0.22 } else { 0.30 }),
+        )
+        .add_stop(
+            1.0,
+            Color::from_rgba8(0x0B, 0x08, 0x07, if hovered { 0.40 } else { 0.50 }),
+        );
     frame.fill(&rect, veil);
 
     if cw > 12.0 {
@@ -492,7 +488,13 @@ fn draw_wood_card(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette, ho
     if hovered {
         let hover_wash = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, h))
             .add_stop(0.0, Color { a: 0.06, ..p.trim })
-            .add_stop(1.0, Color { a: 0.06, ..p.accent });
+            .add_stop(
+                1.0,
+                Color {
+                    a: 0.06,
+                    ..p.accent
+                },
+            );
         frame.fill(&rect, hover_wash);
     }
 
@@ -518,7 +520,13 @@ fn draw_stone_panel(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette) 
         .add_stop(0.0, Color::from_rgba(0.04, 0.035, 0.045, 0.10))
         .add_stop(1.0, Color::from_rgba(0.025, 0.02, 0.03, 0.18));
     frame.fill(&rect, veil);
-    frame.fill(&rect, Color { a: 0.06, ..p.accent_deep });
+    frame.fill(
+        &rect,
+        Color {
+            a: 0.06,
+            ..p.accent_deep
+        },
+    );
 
     frame.stroke(
         &rect,
@@ -572,13 +580,7 @@ fn draw_update_card(
             AMBER_GEM_LIGHT,
         )
     } else {
-        (
-            p.accent,
-            p.accent_bright,
-            p.trim,
-            p.accent,
-            p.gem_light,
-        )
+        (p.accent, p.accent_bright, p.trim, p.accent, p.gem_light)
     };
 
     // Subtle outer glow halo.
@@ -605,14 +607,38 @@ fn draw_update_card(
 
     // Deepen weathered wood grain + subtle warm glow wash while keeping ornate corners sharp.
     let veil = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
-        .add_stop(0.0, Color::from_rgba8(0x14, 0x0F, 0x0D, if hovered { 0.20 } else { 0.28 }))
-        .add_stop(1.0, Color::from_rgba8(0x0B, 0x08, 0x08, if hovered { 0.38 } else { 0.46 }));
+        .add_stop(
+            0.0,
+            Color::from_rgba8(0x14, 0x0F, 0x0D, if hovered { 0.20 } else { 0.28 }),
+        )
+        .add_stop(
+            1.0,
+            Color::from_rgba8(0x0B, 0x08, 0x08, if hovered { 0.38 } else { 0.46 }),
+        );
     frame.fill(&rect, veil);
 
     let wash = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, h))
-        .add_stop(0.0, Color { a: if hovered { 0.18 } else { 0.12 }, ..glow_col })
-        .add_stop(0.5, Color { a: 0.04, ..glow_col })
-        .add_stop(1.0, Color { a: if hovered { 0.20 } else { 0.14 }, ..glow_col });
+        .add_stop(
+            0.0,
+            Color {
+                a: if hovered { 0.18 } else { 0.12 },
+                ..glow_col
+            },
+        )
+        .add_stop(
+            0.5,
+            Color {
+                a: 0.04,
+                ..glow_col
+            },
+        )
+        .add_stop(
+            1.0,
+            Color {
+                a: if hovered { 0.20 } else { 0.14 },
+                ..glow_col
+            },
+        );
     frame.fill(&rect, wash);
 
     frame.stroke(
@@ -668,9 +694,27 @@ fn draw_active_nav(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette, h
 
     let boost = if hovered { 0.08 } else { 0.0 };
     let bg_grad = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, h))
-        .add_stop(0.0, Color { a: 0.44 + boost, ..p.accent })
-        .add_stop(0.55, Color { a: 0.72 + boost, ..p.accent_deep })
-        .add_stop(1.0, Color { a: 0.84 + boost, ..p.bg_elevated });
+        .add_stop(
+            0.0,
+            Color {
+                a: 0.44 + boost,
+                ..p.accent
+            },
+        )
+        .add_stop(
+            0.55,
+            Color {
+                a: 0.72 + boost,
+                ..p.accent_deep
+            },
+        )
+        .add_stop(
+            1.0,
+            Color {
+                a: 0.84 + boost,
+                ..p.bg_elevated
+            },
+        );
     frame.fill(&rect, bg_grad);
 
     if cw > 12.0 {
@@ -736,14 +780,35 @@ fn draw_active_client(frame: &mut canvas::Frame, w: f32, h: f32, p: ThemePalette
     frame.stroke(
         &halo,
         canvas::Stroke::default()
-            .with_color(Color { a: 0.26, ..p.accent })
+            .with_color(Color {
+                a: 0.26,
+                ..p.accent
+            })
             .with_width(3.0),
     );
 
     let bg_grad = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, h))
-        .add_stop(0.0, Color { a: 0.34, ..p.accent })
-        .add_stop(0.6, Color { a: 0.62, ..p.accent_deep })
-        .add_stop(1.0, Color { a: 0.80, ..p.bg_elevated });
+        .add_stop(
+            0.0,
+            Color {
+                a: 0.34,
+                ..p.accent
+            },
+        )
+        .add_stop(
+            0.6,
+            Color {
+                a: 0.62,
+                ..p.accent_deep
+            },
+        )
+        .add_stop(
+            1.0,
+            Color {
+                a: 0.80,
+                ..p.bg_elevated
+            },
+        );
     frame.fill(&rect, bg_grad);
 
     frame.stroke(
@@ -841,11 +906,8 @@ fn draw_warcraft_button(
     }
 
     // Carved outer recessed slot well so every button reads as seated inside a wooden/stone socket.
-    let slot_bg = canvas::Path::rounded_rectangle(
-        Point::ORIGIN,
-        Size::new(w, h),
-        Radius::from(4.5),
-    );
+    let slot_bg =
+        canvas::Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), Radius::from(4.5));
     frame.fill(&slot_bg, Color::from_rgba8(0x07, 0x05, 0x07, 0.94));
 
     let slot_rim = canvas::Path::rounded_rectangle(
@@ -861,10 +923,7 @@ fn draw_warcraft_button(
     );
 
     if w > 12.0 {
-        let bottom_lip = canvas::Path::line(
-            Point::new(3.5, h - 0.5),
-            Point::new(w - 3.5, h - 0.5),
-        );
+        let bottom_lip = canvas::Path::line(Point::new(3.5, h - 0.5), Point::new(w - 3.5, h - 0.5));
         frame.stroke(
             &bottom_lip,
             canvas::Stroke::default()
@@ -951,7 +1010,15 @@ fn draw_warcraft_button(
     draw_image_rect(frame, &slice.tl, bx, by, sx, sy, opacity);
     draw_image_rect(frame, &slice.tr, bx + bw - sx, by, sx, sy, opacity);
     draw_image_rect(frame, &slice.bl, bx, by + bh - sy, sx, sy, opacity);
-    draw_image_rect(frame, &slice.br, bx + bw - sx, by + bh - sy, sx, sy, opacity);
+    draw_image_rect(
+        frame,
+        &slice.br,
+        bx + bw - sx,
+        by + bh - sy,
+        sx,
+        sy,
+        opacity,
+    );
 }
 
 fn draw_diamond_gem(

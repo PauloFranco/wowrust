@@ -56,14 +56,11 @@ impl ExpansionTheme {
                 bg_sidebar: Color::from_rgba8(0x14, 0x10, 0x1A, 0.86),
                 bg_card: Color::from_rgba8(0x1B, 0x14, 0x20, 0.88),
                 bg_elevated: Color::from_rgba8(0x25, 0x1B, 0x2D, 0.92),
-                border: BRONZE_BORDER,
                 accent: Color::from_rgb8(0x93, 0x33, 0xEA),
                 accent_bright: Color::from_rgb8(0xC0, 0x84, 0xFC),
                 accent_deep: Color::from_rgb8(0x3B, 0x07, 0x64),
                 trim: ACCENT_GOLD,
                 gem_light: Color::from_rgb8(0xE9, 0xD5, 0xFF),
-                update_bg: Color::from_rgba8(0x2B, 0x16, 0x3E, 0.88),
-                update_border: Color::from_rgb8(0xC0, 0x84, 0xFC),
                 text_primary: TEXT_PRIMARY,
                 text_muted: Color::from_rgb8(0xC3, 0xB2, 0x93),
             },
@@ -72,14 +69,11 @@ impl ExpansionTheme {
                 bg_sidebar: Color::from_rgba8(0x0E, 0x17, 0x17, 0.86),
                 bg_card: Color::from_rgba8(0x13, 0x1E, 0x1E, 0.88),
                 bg_elevated: Color::from_rgba8(0x1A, 0x29, 0x28, 0.92),
-                border: BRONZE_BORDER,
                 accent: Color::from_rgb8(0x0D, 0x94, 0x88),
                 accent_bright: Color::from_rgb8(0x5E, 0xEA, 0xD4),
                 accent_deep: Color::from_rgb8(0x04, 0x2F, 0x2E),
                 trim: ACCENT_GOLD,
                 gem_light: Color::from_rgb8(0xCC, 0xFB, 0xF1),
-                update_bg: Color::from_rgba8(0x0C, 0x2C, 0x2B, 0.88),
-                update_border: Color::from_rgb8(0x5E, 0xEA, 0xD4),
                 text_primary: TEXT_PRIMARY,
                 text_muted: Color::from_rgb8(0xB9, 0xC8, 0xC4),
             },
@@ -88,14 +82,11 @@ impl ExpansionTheme {
                 bg_sidebar: Color::from_rgba8(0x0F, 0x14, 0x20, 0.86),
                 bg_card: Color::from_rgba8(0x14, 0x1B, 0x29, 0.88),
                 bg_elevated: Color::from_rgba8(0x1B, 0x24, 0x36, 0.92),
-                border: BRONZE_BORDER,
                 accent: Color::from_rgb8(0x25, 0x63, 0xEB),
                 accent_bright: Color::from_rgb8(0x60, 0xA5, 0xFA),
                 accent_deep: Color::from_rgb8(0x17, 0x25, 0x54),
                 trim: ACCENT_GOLD,
                 gem_light: Color::from_rgb8(0xDB, 0xEA, 0xFE),
-                update_bg: Color::from_rgba8(0x15, 0x24, 0x44, 0.88),
-                update_border: Color::from_rgb8(0x60, 0xA5, 0xFA),
                 text_primary: TEXT_PRIMARY,
                 text_muted: Color::from_rgb8(0xB8, 0xC2, 0xD6),
             },
@@ -109,14 +100,11 @@ pub struct ThemePalette {
     pub bg_sidebar: Color,
     pub bg_card: Color,
     pub bg_elevated: Color,
-    pub border: Color,
     pub accent: Color,
     pub accent_bright: Color,
     pub accent_deep: Color,
     pub trim: Color,
     pub gem_light: Color,
-    pub update_bg: Color,
-    pub update_border: Color,
     pub text_primary: Color,
     pub text_muted: Color,
 }
@@ -139,58 +127,6 @@ pub fn solid_bg_box(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
         background: Some(Background::Color(color)),
         ..Default::default()
-    }
-}
-
-pub fn scrim_overlay(p: ThemePalette) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| {
-        let top = Color {
-            a: 0.24,
-            ..p.bg_root
-        };
-        let mid = Color {
-            a: 0.44,
-            ..p.bg_root
-        };
-        let bottom = Color {
-            a: 0.58,
-            ..p.bg_root
-        };
-        let lin = gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, top)
-            .add_stop(0.55, mid)
-            .add_stop(1.0, bottom);
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(lin))),
-            text_color: Some(p.text_primary),
-            ..Default::default()
-        }
-    }
-}
-
-pub fn sidebar_box(p: ThemePalette) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| {
-        let top = Color {
-            a: 0.72,
-            ..p.bg_sidebar
-        };
-        let bottom = Color {
-            a: 0.88,
-            ..p.bg_root
-        };
-        let lin = gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, top)
-            .add_stop(1.0, bottom);
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(lin))),
-            text_color: Some(p.text_primary),
-            border: Border {
-                color: BRONZE_BORDER,
-                width: 1.0,
-                radius: Radius::from(0.0),
-            },
-            ..Default::default()
-        }
     }
 }
 
@@ -239,8 +175,20 @@ pub fn accent_bar_box(color: Color) -> impl Fn(&Theme) -> container::Style {
 pub fn elevated_box(p: ThemePalette) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| {
         let lin = gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color { a: 0.92, ..p.bg_elevated })
-            .add_stop(1.0, Color { a: 0.92, ..p.bg_card });
+            .add_stop(
+                0.0,
+                Color {
+                    a: 0.92,
+                    ..p.bg_elevated
+                },
+            )
+            .add_stop(
+                1.0,
+                Color {
+                    a: 0.92,
+                    ..p.bg_card
+                },
+            );
         container::Style {
             background: Some(Background::Gradient(Gradient::Linear(lin))),
             text_color: Some(p.text_primary),
@@ -256,22 +204,6 @@ pub fn elevated_box(p: ThemePalette) -> impl Fn(&Theme) -> container::Style {
             },
             ..Default::default()
         }
-    }
-}
-
-pub fn status_footer_box(p: ThemePalette) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(Color {
-            a: 0.84,
-            ..p.bg_sidebar
-        })),
-        text_color: Some(p.text_muted),
-        border: Border {
-            color: BRONZE_BORDER,
-            width: 1.0,
-            radius: Radius::from(4.0),
-        },
-        ..Default::default()
     }
 }
 
@@ -456,152 +388,6 @@ pub fn wc_button_overlay_style(
     }
 }
 
-pub fn primary_glow_button(p: ThemePalette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let (start, end, border_col, text_col) = match status {
-            button::Status::Disabled => (
-                Color {
-                    a: 0.35,
-                    ..p.accent_deep
-                },
-                Color {
-                    a: 0.35,
-                    ..p.accent
-                },
-                Color { a: 0.25, ..p.trim },
-                Color {
-                    a: 0.45,
-                    ..p.text_primary
-                },
-            ),
-            button::Status::Hovered => (p.accent, p.trim, p.trim, p.text_primary),
-            button::Status::Pressed => (p.accent_deep, p.accent_deep, p.trim, p.text_primary),
-            _ => (p.accent_deep, p.accent, Color { a: 0.78, ..p.trim }, p.text_primary),
-        };
-        let lin = gradient::Linear::new(Radians(1.57))
-            .add_stop(0.0, start)
-            .add_stop(1.0, end);
-        button::Style {
-            background: Some(Background::Gradient(Gradient::Linear(lin))),
-            text_color: text_col,
-            border: Border {
-                color: border_col,
-                width: 1.2,
-                radius: Radius::from(4.0),
-            },
-            shadow: Shadow {
-                color: Color {
-                    a: 0.30,
-                    ..p.accent
-                },
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 10.0,
-            },
-            ..Default::default()
-        }
-    }
-}
-
-pub fn transparent_hover_button(
-    p: ThemePalette,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let bg = match status {
-            button::Status::Hovered => Color::from_rgba(1.0, 0.96, 0.86, 0.10),
-            button::Status::Pressed => Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-            _ => Color::TRANSPARENT,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if matches!(status, button::Status::Disabled) {
-                Color {
-                    a: 0.50,
-                    ..p.text_primary
-                }
-            } else {
-                p.text_primary
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: Radius::from(4.0),
-            },
-            ..Default::default()
-        }
-    }
-}
-
-pub fn secondary_button(p: ThemePalette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let bg = match status {
-            button::Status::Hovered => Color {
-                a: 0.92,
-                ..p.bg_elevated
-            },
-            button::Status::Pressed => Color {
-                a: 0.88,
-                ..p.bg_card
-            },
-            button::Status::Disabled => Color {
-                a: 0.40,
-                ..p.bg_elevated
-            },
-            _ => PLAQUE_ELEVATED,
-        };
-        let border_col = match status {
-            button::Status::Hovered => Color { a: 0.85, ..p.trim },
-            _ => BRONZE_BORDER_BRIGHT,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if matches!(status, button::Status::Disabled) {
-                Color {
-                    a: 0.45,
-                    ..p.text_primary
-                }
-            } else {
-                p.text_primary
-            },
-            border: Border {
-                color: border_col,
-                width: 1.2,
-                radius: Radius::from(4.0),
-            },
-            ..Default::default()
-        }
-    }
-}
-
-pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered => Color {
-            a: 0.34,
-            ..ACCENT_CRIMSON
-        },
-        button::Status::Pressed => Color {
-            a: 0.46,
-            ..ACCENT_CRIMSON
-        },
-        _ => Color {
-            a: 0.22,
-            ..ACCENT_CRIMSON
-        },
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: Color::from_rgb(0.988, 0.720, 0.720),
-        border: Border {
-            color: Color {
-                a: 0.58,
-                ..ACCENT_CRIMSON
-            },
-            width: 1.2,
-            radius: Radius::from(4.0),
-        },
-        ..Default::default()
-    }
-}
-
 pub fn nav_button(
     p: ThemePalette,
     active: bool,
@@ -679,7 +465,10 @@ pub fn client_button(
             },
             shadow: if active {
                 Shadow {
-                    color: Color { a: 0.34, ..p.accent },
+                    color: Color {
+                        a: 0.34,
+                        ..p.accent
+                    },
                     offset: Vector::new(0.0, 0.0),
                     blur_radius: 8.0,
                 }
@@ -718,9 +507,7 @@ pub fn filter_pill_button(
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active {
-                p.text_primary
-            } else if matches!(status, button::Status::Hovered) {
+            text_color: if active || matches!(status, button::Status::Hovered) {
                 p.text_primary
             } else {
                 p.text_muted
@@ -892,7 +679,10 @@ pub fn icon_card_box(p: ThemePalette, highlighted: bool) -> impl Fn(&Theme) -> c
         },
         shadow: Shadow {
             color: if highlighted {
-                Color { a: 0.36, ..p.accent }
+                Color {
+                    a: 0.36,
+                    ..p.accent
+                }
             } else {
                 Color::from_rgba(0.0, 0.0, 0.0, 0.40)
             },
@@ -1018,9 +808,7 @@ pub fn dark_scrollable(
     }
 }
 
-pub fn download_progress_bar(
-    p: ThemePalette,
-) -> impl Fn(&Theme) -> progress_bar::Style {
+pub fn download_progress_bar(p: ThemePalette) -> impl Fn(&Theme) -> progress_bar::Style {
     move |_theme: &Theme| progress_bar::Style {
         background: Background::Color(Color {
             a: 0.80,
@@ -1067,7 +855,10 @@ mod tests {
             ("midnight_accent", ExpansionTheme::Midnight.palette().accent),
             ("forever_accent", ExpansionTheme::Forever.palette().accent),
             ("classic_accent", ExpansionTheme::Classic.palette().accent),
-            ("midnight_muted", ExpansionTheme::Midnight.palette().text_muted),
+            (
+                "midnight_muted",
+                ExpansionTheme::Midnight.palette().text_muted,
+            ),
         ];
         for (name, accent) in samples {
             let fg = badge_text_color(accent);

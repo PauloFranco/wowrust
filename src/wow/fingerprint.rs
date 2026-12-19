@@ -456,7 +456,8 @@ mod tests {
 
         let main_toc = b"core\\core.xml\n";
         let camelot_toc = b"extra.lua\n";
-        let core_xml = br#"<Ui><Script file="init.lua"/><Include file="..\localization\loc.xml"/></Ui>"#;
+        let core_xml =
+            br#"<Ui><Script file="init.lua"/><Include file="..\localization\loc.xml"/></Ui>"#;
         let init_lua = b"local a = 1";
         let extra_lua = b"local b = 2";
         let bindings_xml = b"<Bindings><Binding name=\"TEST\"/></Bindings>";

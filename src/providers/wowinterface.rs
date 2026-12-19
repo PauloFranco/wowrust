@@ -34,7 +34,7 @@ impl WoWInterfaceClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent("WowRust/0.7.0")
+            .user_agent(concat!("WowRust/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| ProviderError::from_reqwest("initializing WoWI HTTP client", err))?;
         Ok(Self {
@@ -43,7 +43,10 @@ impl WoWInterfaceClient {
         })
     }
 
-    pub async fn get_filelist(&self, cache_path: &Path) -> Result<Vec<WowiListEntry>, ProviderError> {
+    pub async fn get_filelist(
+        &self,
+        cache_path: &Path,
+    ) -> Result<Vec<WowiListEntry>, ProviderError> {
         if let Ok(meta) = std::fs::metadata(cache_path)
             && let Ok(modified) = meta.modified()
             && let Ok(age) = SystemTime::now().duration_since(modified)
@@ -78,7 +81,9 @@ impl WoWInterfaceClient {
             let _ = std::fs::create_dir_all(parent);
         }
         let tmp = cache_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text.as_bytes()).is_ok() && std::fs::rename(&tmp, cache_path).is_err() {
+        if std::fs::write(&tmp, text.as_bytes()).is_ok()
+            && std::fs::rename(&tmp, cache_path).is_err()
+        {
             let _ = std::fs::write(cache_path, text.as_bytes());
             let _ = std::fs::remove_file(&tmp);
         }
@@ -92,7 +97,10 @@ impl WoWInterfaceClient {
     ) -> Result<(RemoteAddon, Option<String>, Option<String>), ProviderError> {
         let id = parse_wowi_id(external_id)?;
         let context = format!("GET WoWI /filedetails/{id}.json");
-        let url = format!("{}/filedetails/{id}.json", self.base_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/filedetails/{id}.json",
+            self.base_url.trim_end_matches('/')
+        );
         let response = self
             .http
             .get(&url)
@@ -136,17 +144,20 @@ impl WoWInterfaceClient {
             .collect();
 
         match sort_field {
-            3 => filtered.sort_by(|a, b| b.last_update.cmp(&a.last_update)),
+            3 => filtered.sort_by_key(|a| std::cmp::Reverse(a.last_update)),
             4 => filtered.sort_by(|a, b| {
                 a.title
                     .to_ascii_lowercase()
                     .cmp(&b.title.to_ascii_lowercase())
             }),
-            _ => filtered.sort_by(|a, b| b.downloads.unwrap_or(0).cmp(&a.downloads.unwrap_or(0))),
+            _ => filtered.sort_by_key(|a| std::cmp::Reverse(a.downloads.unwrap_or(0))),
         }
 
         filtered.truncate(limit);
-        Ok(filtered.into_iter().map(WowiListEntry::into_remote).collect())
+        Ok(filtered
+            .into_iter()
+            .map(WowiListEntry::into_remote)
+            .collect())
     }
 
     pub async fn download_zip_with_progress<F>(
@@ -158,8 +169,15 @@ impl WoWInterfaceClient {
     where
         F: FnMut(u64, Option<u64>),
     {
-        download_file_with_progress(&self.http, url, dest_path, DOWNLOAD_TIMEOUT, None, on_progress)
-            .await
+        download_file_with_progress(
+            &self.http,
+            url,
+            dest_path,
+            DOWNLOAD_TIMEOUT,
+            None,
+            on_progress,
+        )
+        .await
     }
 }
 
@@ -241,7 +259,11 @@ impl WowiListEntry {
         let website_url = self
             .file_info_uri
             .filter(|u| !u.trim().is_empty())
-            .or_else(|| Some(format!("https://www.wowinterface.com/downloads/info{id_str}.html")));
+            .or_else(|| {
+                Some(format!(
+                    "https://www.wowinterface.com/downloads/info{id_str}.html"
+                ))
+            });
         let ver = if self.version.trim().is_empty() {
             "Latest".to_string()
         } else {
@@ -391,7 +413,9 @@ impl WowiDetailEntry {
                 .and_then(|d| d.lines().next())
                 .map(|l| l.chars().take(180).collect()),
             author: (!self.author.trim().is_empty()).then_some(self.author),
-            website_url: Some(format!("https://www.wowinterface.com/downloads/info{id_str}.html")),
+            website_url: Some(format!(
+                "https://www.wowinterface.com/downloads/info{id_str}.html"
+            )),
             source_url: None,
             thumbnail_url,
             screenshots,
@@ -472,7 +496,11 @@ mod tests {
             "images": [{"thumbUrl": "https://cdn/t.jpg", "imageUrl": "https://cdn/i.jpg", "description": "Map"}]
         }]"#;
         let details: Vec<WowiDetailEntry> = serde_json::from_str(json_str).unwrap();
-        let (remote, desc, chg) = details.into_iter().next().unwrap().into_remote_with_detail();
+        let (remote, desc, chg) = details
+            .into_iter()
+            .next()
+            .unwrap()
+            .into_remote_with_detail();
         assert_eq!(remote.provider, "wowinterface");
         assert_eq!(remote.screenshots.len(), 1);
         assert_eq!(desc.as_deref(), Some("Notes on your map"));

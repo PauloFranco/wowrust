@@ -34,19 +34,15 @@ fn main() -> iced::Result {
     };
 
     if let Ok(paths) = AppPaths::resolve() {
-        match updater::handle_startup_update(
-            &paths,
-            release_single_instance_mutex,
-            || {
-                let _ = reacquire_single_instance_mutex();
-            },
-        ) {
+        match updater::handle_startup_update(&paths, release_single_instance_mutex, || {
+            let _ = reacquire_single_instance_mutex();
+        }) {
             StartupUpdateOutcome::InstallerLaunchedExit => {
                 return Ok(());
             }
             StartupUpdateOutcome::CleanedUpAfterUpdate
             | StartupUpdateOutcome::Continue
-            | StartupUpdateOutcome::LaunchDeclinedContinue(_) => {}
+            | StartupUpdateOutcome::LaunchDeclinedContinue => {}
         }
     }
 
