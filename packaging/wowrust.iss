@@ -4,9 +4,11 @@ AppName=WowRust
 AppVersion=0.7.0
 AppVerName=WowRust 0.7.0
 AppPublisher=WowRust
-DefaultDirName={commonpf32}\WowRust
+; Per-user only, so silent auto-updates do not show a UAC prompt.
+; Do not add PrivilegesRequiredOverridesAllowed.
+DefaultDirName={localappdata}\Programs\WowRust
 DefaultGroupName=WowRust
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 DisableDirPage=no
 UsePreviousAppDir=no
 ArchitecturesAllowed=x64compatible
@@ -37,10 +39,12 @@ Type: files; Name: "{app}\*.bak"
 Source: "..\target\release\WowRust.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\WowRust"; Filename: "{app}\WowRust.exe"
-Name: "{autoprograms}\Uninstall WowRust"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\WowRust"; Filename: "{app}\WowRust.exe"; Tasks: desktopicon
+Name: "{userprograms}\WowRust"; Filename: "{app}\WowRust.exe"
+Name: "{userprograms}\Uninstall WowRust"; Filename: "{uninstallexe}"
+Name: "{userdesktop}\WowRust"; Filename: "{app}\WowRust.exe"; Tasks: desktopicon
 
+; lowest already runs as the installing user, so runasoriginaluser is omitted.
+; Under PrivilegesRequired=lowest the flag has no effect.
 [Run]
-Filename: "{app}\WowRust.exe"; Description: "{cm:LaunchProgram,WowRust}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\WowRust.exe"; Parameters: "--updated"; Flags: nowait runasoriginaluser; Check: WizardSilent
+Filename: "{app}\WowRust.exe"; Description: "{cm:LaunchProgram,WowRust}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\WowRust.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent

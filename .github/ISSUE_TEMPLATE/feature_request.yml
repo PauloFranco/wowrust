@@ -1,0 +1,57 @@
+name: Feature request
+description: Suggest an enhancement that fits WowRust's Windows, BYOK-first scope
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        WowRust is a Windows desktop addon manager. The following are **out of scope** and will be closed: macOS/Linux ports, WeakAuras/Plater companion syncing, cloud sync or user accounts, custom user-authored themes, and a hosted CurseForge proxy.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What should WowRust do?
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is painful or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How you would like it to work. Keep it BYOK-first (user keys only; GitHub, WoWInterface, and TukUI/ElvUI stay key-free).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Closest planned milestone
+      options:
+        - v0.8.0 — Providers, Diagnostics & Windows Safety
+        - v0.9.0 — Day-1 UX, Manual Matching & Tray Value
+        - v1.0.0 — Public Launch
+        - Unsure / none of these
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This request is not a macOS/Linux port, WeakAuras/Plater companion, cloud sync/user accounts, custom theme engine, or hosted CurseForge proxy.
+          required: true
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
