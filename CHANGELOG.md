@@ -21,6 +21,14 @@ The following are **not** planned for v1.0.0 and should not land in this tree:
 - Cloud sync or user accounts
 - Custom user-authored themes
 
+## [0.9.1] - 2026-12-31
+
+### Fixed
+
+- **Battle.net unplayable-install from NTFS ACLs:** Addon zip extraction now stages inside `Interface\AddOns` (`.wowrust_stage_*`) instead of `%TEMP%`, so extracted folders and files inherit AddOns' `BUILTIN\Users` DACL. Same-volume rename no longer preserves `%TEMP%`'s restrictive ACL, and Battle.net no longer marks WoW unplayable after an install or update. Previously affected addon folders can be repaired with one Battle.net **Scan & Repair**, or by reinstalling those addons in WowRust.
+- **Crash leftover recovery:** Dead-PID `.wowrust_stage_*` directories are pruned; dead-PID `.wowrust_txn_*` backups restore missing addon folders before the txn dir is removed, and are left in place if restore fails.
+- **Scanner coverage:** Addon scanning ignores `.wowrust_stage_*` and `.wowrust_txn_*` even when they contain `.toc` files.
+
 ## [0.9.0] - 2026-12-19
 
 A major release bringing WowRust to 1.0 release-candidate quality with free zero-key providers, first-run onboarding, manual provider matching, tray background updates, addon profiles, rolling diagnostics logs, and Windows in-game safety.
@@ -84,7 +92,8 @@ A major release bringing WowRust to 1.0 release-candidate quality with free zero
 - **Multi-provider support:** CurseForge MurmurHash2 fingerprint matching, Wago Addons, WoWInterface, and GitHub Releases.
 - **Core features:** Automatic WoW client detection via `.build.info`, Zip-Slip-safe addon extraction, Cards & Rows layouts, live Blizzard client icon extraction, and Windows tray + taskbar update badges.
 
-[Unreleased]: https://github.com/PauloFranco/wowrust/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/PauloFranco/wowrust/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/PauloFranco/wowrust/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/PauloFranco/wowrust/releases/tag/v0.9.0
 [0.7.0]: https://github.com/PauloFranco/wowrust/releases/tag/v0.7.0
 [0.6.1]: https://github.com/PauloFranco/wowrust/releases/tag/v0.6.1
