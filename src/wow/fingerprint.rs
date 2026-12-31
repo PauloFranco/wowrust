@@ -363,6 +363,8 @@ pub async fn scan_addons_dir(
         else {
             continue;
         };
+        // Skip hidden dirs, including installer staging (`.wowrust_stage_*`)
+        // and transactional backups (`.wowrust_txn_*`).
         if folder_name.starts_with('.') {
             continue;
         }
@@ -484,6 +486,41 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(fp, expected);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn scan_skips_dot_prefixed_wowrust_internal_dirs_even_with_tocs() {
+        let dir = std::env::temp_dir().join(format!(
+            "wowrust_fp_skip_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("RealAddon")).unwrap();
+        std::fs::write(
+            dir.join("RealAddon").join("RealAddon.toc"),
+            b"## Interface: 110007\n## Title: Real\n",
+        )
+        .unwrap();
+
+        for internal in [".wowrust_stage_1_0", ".wowrust_txn_1_0"] {
+            let path = dir.join(internal);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("Fake.toc"),
+                b"## Interface: 110007\n## Title: Fake Internal\n",
+            )
+            .unwrap();
+        }
+
+        let scanned = scan_addons_dir(&dir, &HashMap::new()).await.unwrap();
+        let names: Vec<&str> = scanned.iter().map(|f| f.folder_name.as_str()).collect();
+        assert_eq!(names, vec!["RealAddon"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

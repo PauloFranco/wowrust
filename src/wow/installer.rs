@@ -100,13 +100,227 @@ fn remove_dir_all_with_retry(target: &Path, base_delay: Duration) -> io::Result<
     )
 }
 
+const STAGE_DIR_PREFIX: &str = ".wowrust_stage_";
+const TXN_DIR_PREFIX: &str = ".wowrust_txn_";
+
+fn is_internal_addons_dir_name(name: &str) -> bool {
+    name.starts_with(STAGE_DIR_PREFIX) || name.starts_with(TXN_DIR_PREFIX)
+}
+
+fn parse_internal_dir_pid(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix(STAGE_DIR_PREFIX)
+        .or_else(|| name.strip_prefix(TXN_DIR_PREFIX))?;
+    rest.split('_').next()?.parse().ok()
+}
+
+/// Conservative liveness check used only to skip pruning dirs that may belong to
+/// another in-flight install. Access-denied means the PID exists; any other
+/// `OpenProcess` failure is treated as dead so leftovers can be removed.
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !handle.is_null() {
+            CloseHandle(handle);
+            return true;
+        }
+        GetLastError() == ERROR_ACCESS_DENIED
+    }
+}
+
+#[cfg(not(windows))]
+fn is_pid_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+/// Removes crash leftovers whose owning PID is gone. Directories belonging to
+/// this process or any still-running PID are left alone so concurrent installs
+/// cannot race. Dead-PID `.wowrust_txn_*` dirs are inspected first so a backup
+/// is restored when the live addon folder is missing, never blindly deleted.
+fn prune_stale_internal_dirs(addons_path: &Path) {
+    let Ok(entries) = fs::read_dir(addons_path) else {
+        return;
+    };
+    let self_pid = std::process::id();
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        if !is_internal_addons_dir_name(name) {
+            continue;
+        }
+        let Some(pid) = parse_internal_dir_pid(name) else {
+            continue;
+        };
+        if pid == self_pid || is_pid_alive(pid) {
+            continue;
+        }
+        let path = entry.path();
+        if name.starts_with(STAGE_DIR_PREFIX) {
+            prune_stale_stage_dir(&path);
+        } else {
+            recover_stale_txn_dir(addons_path, &path, |src, dst| {
+                rename_with_retry(src, dst, LOCK_RETRY_BASE_DELAY)
+            });
+        }
+    }
+}
+
+fn prune_stale_stage_dir(path: &Path) {
+    match remove_dir_all_with_retry(path, LOCK_RETRY_BASE_DELAY) {
+        Ok(()) => logging::info(
+            "installer",
+            format!("Pruned stale staging directory '{}'.", path.display()),
+        ),
+        Err(err) => logging::warn(
+            "installer",
+            format!(
+                "Failed to prune stale staging directory '{}': {err}",
+                path.display()
+            ),
+        ),
+    }
+}
+
+fn recover_stale_txn_dir<R>(addons_path: &Path, txn_path: &Path, mut rename_fn: R)
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    let entries = match fs::read_dir(txn_path) {
+        Ok(entries) => entries,
+        Err(err) => {
+            logging::error(
+                "installer",
+                format!(
+                    "Cannot inspect stale txn directory '{}' ({err}); leaving it in place.",
+                    txn_path.display()
+                ),
+            );
+            return;
+        }
+    };
+
+    let mut children = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => children.push(entry),
+            Err(err) => {
+                logging::error(
+                    "installer",
+                    format!(
+                        "Failed to read an entry in stale txn directory '{}' ({err}); leaving it in place.",
+                        txn_path.display()
+                    ),
+                );
+                return;
+            }
+        }
+    }
+
+    for entry in &children {
+        let os_name = entry.file_name();
+        let Some(child_name) = os_name.to_str() else {
+            logging::error(
+                "installer",
+                format!(
+                    "Stale txn directory '{}' contains a non-UTF8 entry; leaving it in place.",
+                    txn_path.display()
+                ),
+            );
+            return;
+        };
+
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir || validate_folder_name(child_name).is_err() {
+            logging::error(
+                "installer",
+                format!(
+                    "Stale txn directory '{}' contains unexpected entry '{child_name}'; leaving it in place.",
+                    txn_path.display()
+                ),
+            );
+            return;
+        }
+
+        let child_path = entry.path();
+        let dst = addons_path.join(child_name);
+        if dst.exists() {
+            continue;
+        }
+
+        logging::warn(
+            "installer",
+            format!(
+                "Crash recovery: restoring '{}' from stale txn backup '{}'.",
+                dst.display(),
+                child_path.display()
+            ),
+        );
+        if let Err(err) = rename_fn(&child_path, &dst) {
+            logging::error(
+                "installer",
+                format!(
+                    "Failed to restore '{}' from '{}' ({err}); leaving txn backup in place.",
+                    dst.display(),
+                    child_path.display()
+                ),
+            );
+            return;
+        }
+        logging::info(
+            "installer",
+            format!(
+                "Restored '{}' from crash leftover txn backup.",
+                dst.display()
+            ),
+        );
+    }
+
+    match remove_dir_all_with_retry(txn_path, LOCK_RETRY_BASE_DELAY) {
+        Ok(()) => logging::info(
+            "installer",
+            format!("Pruned stale txn directory '{}'.", txn_path.display()),
+        ),
+        Err(err) => logging::warn(
+            "installer",
+            format!(
+                "Addon folders were recovered, but stale txn directory '{}' could not be removed yet: {err}",
+                txn_path.display()
+            ),
+        ),
+    }
+}
+
 struct StagingGuard(PathBuf);
 
 impl StagingGuard {
+    /// Test-only sandbox under `%TEMP%`. Production installs must never use this:
+    /// same-volume `rename` from `%TEMP%` into `Interface\AddOns` preserves TEMP's
+    /// restrictive DACL and Battle.net then marks the WoW install unplayable.
+    #[cfg(test)]
     fn new(prefix: &str) -> Result<Self> {
         let id = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("wowrust_{prefix}_{}_{id}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    /// Stage extracted addon folders inside `addons_path` so every created
+    /// directory and file natively inherits that folder's NTFS DACL (including
+    /// `BUILTIN\Users`). Same-volume rename into the final addon name stays O(1)
+    /// and keeps those inherited permissions.
+    fn in_addons(addons_path: &Path) -> Result<Self> {
+        let id = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = addons_path.join(format!("{STAGE_DIR_PREFIX}{}_{id}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -118,7 +332,15 @@ impl StagingGuard {
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(err) = remove_dir_all_with_retry(&self.0, LOCK_RETRY_BASE_DELAY) {
+            logging::warn(
+                "installer",
+                format!(
+                    "Failed to remove staging directory '{}': {err}",
+                    self.0.display()
+                ),
+            );
+        }
     }
 }
 
@@ -126,6 +348,7 @@ fn validate_folder_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
+        || name.starts_with('.')
         || name.contains('/')
         || name.contains('\\')
         || name.contains(':')
@@ -476,7 +699,8 @@ pub async fn install_from_zip(
 
     tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
         fs::create_dir_all(&addons_path)?;
-        let staging = StagingGuard::new("install")?;
+        prune_stale_internal_dirs(&addons_path);
+        let staging = StagingGuard::in_addons(&addons_path)?;
 
         let installed_folders = extract_and_validate_zip_sync(&zip_path, staging.path())?;
 
@@ -738,5 +962,472 @@ mod tests {
         );
         assert!(old_dir.join("data.lua").is_file());
         assert!(!old_dir.join("new.lua").exists());
+        assert!(
+            child_dirs_with_prefix(&addons, STAGE_DIR_PREFIX).is_empty(),
+            "staging dir must be cleaned up after a locked-file rollback"
+        );
+    }
+
+    fn write_simple_addon_zip(zip_path: &Path, folder: &str, file_name: &str, contents: &[u8]) {
+        let f = File::create(zip_path).unwrap();
+        let mut w = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        w.add_directory(format!("{folder}/"), opts).unwrap();
+        w.start_file(format!("{folder}/{file_name}"), opts).unwrap();
+        w.write_all(contents).unwrap();
+        w.finish().unwrap();
+    }
+
+    fn child_dirs_with_prefix(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(prefix))
+            })
+            .collect()
+    }
+
+    fn temp_install_dirs_for_this_process() -> Vec<PathBuf> {
+        child_dirs_with_prefix(
+            &std::env::temp_dir(),
+            &format!("wowrust_install_{}_", std::process::id()),
+        )
+    }
+
+    #[test]
+    fn stages_inside_addons_path_not_temp() {
+        let tmp = StagingGuard::new("stage_loc").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let staging = StagingGuard::in_addons(&addons).unwrap();
+        let stage_path = staging.path().to_path_buf();
+        let stage_name = stage_path.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(stage_path.starts_with(&addons));
+        assert!(stage_name.starts_with(STAGE_DIR_PREFIX));
+        assert!(
+            !stage_path.starts_with(
+                std::env::temp_dir().join(format!("wowrust_install_{}", std::process::id()))
+            ),
+            "production staging must not live under %TEMP%\\wowrust_install_*"
+        );
+        assert!(stage_path.is_dir());
+        drop(staging);
+        assert!(
+            !stage_path.exists(),
+            "StagingGuard::drop must remove the staging directory"
+        );
+    }
+
+    #[test]
+    fn extract_canonicalizes_when_staging_lives_inside_addons() {
+        let tmp = StagingGuard::new("canon_stage").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let zip_path = tmp.path().join("ok.zip");
+        write_simple_addon_zip(&zip_path, "MyAddon", "main.lua", b"-- hi");
+        let staging = StagingGuard::in_addons(&addons).unwrap();
+        let folders = extract_and_validate_zip_sync(&zip_path, staging.path()).unwrap();
+        assert_eq!(folders, vec!["MyAddon"]);
+        assert!(staging.path().join("MyAddon").join("main.lua").is_file());
+        assert!(staging.path().starts_with(&addons));
+    }
+
+    #[tokio::test]
+    async fn install_from_zip_stages_under_addons_and_cleans_up_on_success() {
+        let tmp = StagingGuard::new("stage_success").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let zip_path = tmp.path().join("addon.zip");
+        write_simple_addon_zip(&zip_path, "MyAddon", "main.lua", b"-- hi");
+
+        let temp_before = temp_install_dirs_for_this_process();
+        let installed = install_from_zip(&zip_path, &addons, &[]).await.unwrap();
+        assert_eq!(installed, vec!["MyAddon"]);
+        assert!(addons.join("MyAddon").join("main.lua").is_file());
+        assert!(
+            child_dirs_with_prefix(&addons, STAGE_DIR_PREFIX).is_empty(),
+            "`.wowrust_stage_*` must be removed after a successful install"
+        );
+        assert_eq!(
+            temp_install_dirs_for_this_process(),
+            temp_before,
+            "install_from_zip must not create wowrust_install_* directories in %TEMP%"
+        );
+    }
+
+    #[tokio::test]
+    async fn install_from_zip_cleans_staging_on_invalid_zip() {
+        let tmp = StagingGuard::new("stage_badzip").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let zip_path = tmp.path().join("not.zip");
+        fs::write(&zip_path, b"this is not a zip").unwrap();
+
+        let err = install_from_zip(&zip_path, &addons, &[]).await.unwrap_err();
+        assert!(matches!(
+            err,
+            WowError::Zip(_) | WowError::InvalidArchive(_)
+        ));
+        assert!(
+            child_dirs_with_prefix(&addons, STAGE_DIR_PREFIX).is_empty(),
+            "`.wowrust_stage_*` must be removed after an invalid-zip failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn install_from_zip_cleans_staging_on_zip_slip() {
+        let tmp = StagingGuard::new("stage_slip").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let zip_path = tmp.path().join("evil.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut w = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            w.start_file("../evil.lua", opts).unwrap();
+            w.write_all(b"evil").unwrap();
+            w.finish().unwrap();
+        }
+
+        let err = install_from_zip(&zip_path, &addons, &[]).await.unwrap_err();
+        assert!(matches!(err, WowError::InvalidArchive(_)));
+        assert!(
+            child_dirs_with_prefix(&addons, STAGE_DIR_PREFIX).is_empty(),
+            "`.wowrust_stage_*` must be removed after a Zip-Slip rejection"
+        );
+        assert!(!addons.join("evil.lua").exists());
+        assert!(!tmp.path().join("evil.lua").exists());
+    }
+
+    #[test]
+    fn prunes_stale_internal_dirs_from_dead_pids_only() {
+        let tmp = StagingGuard::new("prune").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+
+        let stale = addons.join(format!("{STAGE_DIR_PREFIX}999999_0"));
+        let live = addons.join(format!("{STAGE_DIR_PREFIX}{}_{}", std::process::id(), 42));
+        let stale_txn = addons.join(format!("{TXN_DIR_PREFIX}999999_1"));
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&stale_txn).unwrap();
+        fs::write(stale.join("leftover.lua"), b"x").unwrap();
+
+        prune_stale_internal_dirs(&addons);
+
+        assert!(
+            !stale.exists(),
+            "dead-PID `.wowrust_stage_*` leftovers should be pruned"
+        );
+        assert!(
+            !stale_txn.exists(),
+            "dead-PID `.wowrust_txn_*` leftovers should be pruned"
+        );
+        assert!(
+            live.exists(),
+            "current-PID staging dirs must not be pruned (would race an active install)"
+        );
+    }
+
+    #[test]
+    fn restores_missing_addon_from_dead_pid_txn_crash_mid_transaction() {
+        let tmp = StagingGuard::new("txn_restore").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let txn = addons.join(format!("{TXN_DIR_PREFIX}999999_0"));
+        let backup = txn.join("MyAddon");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("original.lua"), b"original").unwrap();
+
+        prune_stale_internal_dirs(&addons);
+
+        assert_eq!(
+            fs::read_to_string(addons.join("MyAddon").join("original.lua")).unwrap(),
+            "original",
+            "missing addon folder must be restored from the txn backup"
+        );
+        assert!(
+            !txn.exists(),
+            "`.wowrust_txn_*` must be removed after a successful restore"
+        );
+    }
+
+    #[test]
+    fn keeps_installed_v2_and_prunes_redundant_dead_pid_txn() {
+        let tmp = StagingGuard::new("txn_redundant").unwrap();
+        let addons = tmp.path().join("AddOns");
+        let live = addons.join("MyAddon");
+        let txn = addons.join(format!("{TXN_DIR_PREFIX}999999_0"));
+        let backup = txn.join("MyAddon");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(live.join("v2.lua"), b"v2").unwrap();
+        fs::write(backup.join("v1.lua"), b"v1").unwrap();
+
+        prune_stale_internal_dirs(&addons);
+
+        assert_eq!(
+            fs::read_to_string(live.join("v2.lua")).unwrap(),
+            "v2",
+            "already-installed v2 must stay intact"
+        );
+        assert!(
+            !live.join("v1.lua").exists(),
+            "v1 backup must not replace the live v2 addon"
+        );
+        assert!(
+            !txn.exists(),
+            "redundant `.wowrust_txn_*` must be pruned after Phase 2"
+        );
+    }
+
+    #[test]
+    fn preserves_txn_backup_when_missing_child_restore_fails() {
+        let tmp = StagingGuard::new("txn_restore_fail").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let txn = addons.join(format!("{TXN_DIR_PREFIX}999999_0"));
+        let backup = txn.join("MyAddon");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("original.lua"), b"original").unwrap();
+
+        recover_stale_txn_dir(&addons, &txn, |_src, _dst| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+
+        assert!(
+            txn.exists(),
+            "`.wowrust_txn_*` must be preserved when restore fails"
+        );
+        assert_eq!(
+            fs::read_to_string(backup.join("original.lua")).unwrap(),
+            "original",
+            "txn backup contents must not be discarded after a failed restore"
+        );
+        assert!(
+            !addons.join("MyAddon").exists(),
+            "a failed restore must not leave a partial live addon folder"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn installed_addon_inherits_addons_path_acl_not_temp_dacl() {
+        const DISTINCT_SID: &str = "S-1-5-32-546"; // BUILTIN\Guests — not present on %TEMP%
+
+        let tmp = StagingGuard::new("acl_inherit").unwrap();
+        let addons = tmp.path().join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+
+        grant_inheritable_rx(&addons, DISTINCT_SID);
+        let addons_ace = inspect_guests_aces(&addons).expect("read addons_path DACL");
+        assert!(
+            addons_ace.present && addons_ace.explicit,
+            "precondition: addons_path must carry an explicit (non-inherited) Guests ACE, got {addons_ace:?}"
+        );
+
+        let temp_probe = StagingGuard::new("acl_probe").unwrap();
+        fs::write(temp_probe.path().join("probe.lua"), b"-- probe").unwrap();
+        let probe_dir = inspect_guests_aces(temp_probe.path()).expect("read %TEMP% probe DACL");
+        let probe_file = inspect_guests_aces(&temp_probe.path().join("probe.lua"))
+            .expect("read %TEMP% probe file DACL");
+        assert!(
+            !probe_dir.present,
+            "precondition: %TEMP% children must NOT carry the distinct ACE (otherwise this test is a tautology)"
+        );
+        assert!(
+            !probe_file.present,
+            "precondition: a file created in %TEMP% must NOT carry the distinct ACE"
+        );
+
+        let zip_path = tmp.path().join("addon.zip");
+        write_simple_addon_zip(&zip_path, "AclAddon", "core.lua", b"-- installed");
+
+        let installed = install_from_zip(&zip_path, &addons, &[]).await.unwrap();
+        assert_eq!(installed, vec!["AclAddon"]);
+
+        let addon_dir = addons.join("AclAddon");
+        let addon_file = addon_dir.join("core.lua");
+        let dir_ace = inspect_guests_aces(&addon_dir).expect("read installed folder DACL");
+        let file_ace = inspect_guests_aces(&addon_file).expect("read installed file DACL");
+        assert!(
+            dir_ace.present && dir_ace.inherited,
+            "installed addon folder must inherit addons_path's Guests ACE with INHERITED_ACE, got {dir_ace:?}"
+        );
+        assert!(
+            file_ace.present && file_ace.inherited,
+            "extracted files must inherit addons_path's Guests ACE with INHERITED_ACE, got {file_ace:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn grant_inheritable_rx(path: &Path, sid: &str) {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .arg("/grant")
+            .arg(format!("*{sid}:(OI)(CI)(RX)"))
+            .output()
+            .expect("launch icacls");
+        assert!(
+            output.status.success(),
+            "icacls grant failed for {}: stdout={} stderr={}",
+            path.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[derive(Debug, Clone, Copy)]
+    struct GuestsAceInspection {
+        present: bool,
+        inherited: bool,
+        explicit: bool,
+    }
+
+    #[cfg(windows)]
+    fn inspect_guests_aces(path: &Path) -> io::Result<GuestsAceInspection> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation,
+            DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetFileSecurityW,
+            GetSecurityDescriptorDacl, IsWellKnownSid, PSID, WinBuiltinGuestsSid,
+        };
+
+        const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+        const INHERITED_ACE: u8 = 0x10;
+
+        fn to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
+            s.encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let wide = to_wide(path.as_os_str());
+        let mut needed = 0u32;
+        unsafe {
+            GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+        }
+        if needed == 0 {
+            return Err(io::Error::other(format!(
+                "GetFileSecurityW size query failed for '{}': {}",
+                path.display(),
+                io::Error::last_os_error()
+            )));
+        }
+
+        let n_words = (needed as usize).div_ceil(8);
+        let mut buf = vec![0u64; n_words.max(1)];
+        let buf_bytes = u32::try_from(buf.len().saturating_mul(8)).map_err(|_| {
+            io::Error::other(format!(
+                "SECURITY_DESCRIPTOR for '{}' is too large",
+                path.display()
+            ))
+        })?;
+        let ok = unsafe {
+            GetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                buf.as_mut_ptr().cast(),
+                buf_bytes,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::other(format!(
+                "GetFileSecurityW failed for '{}': {}",
+                path.display(),
+                io::Error::last_os_error()
+            )));
+        }
+
+        let mut dacl_present = 0i32;
+        let mut dacl_defaulted = 0i32;
+        let mut dacl = std::ptr::null_mut();
+        let ok = unsafe {
+            GetSecurityDescriptorDacl(
+                buf.as_mut_ptr().cast(),
+                &mut dacl_present,
+                &mut dacl,
+                &mut dacl_defaulted,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::other(format!(
+                "GetSecurityDescriptorDacl failed for '{}': {}",
+                path.display(),
+                io::Error::last_os_error()
+            )));
+        }
+        if dacl_present == 0 || dacl.is_null() {
+            return Ok(GuestsAceInspection {
+                present: false,
+                inherited: false,
+                explicit: false,
+            });
+        }
+
+        let mut info = ACL_SIZE_INFORMATION {
+            AceCount: 0,
+            AclBytesInUse: 0,
+            AclBytesFree: 0,
+        };
+        let ok = unsafe {
+            GetAclInformation(
+                dacl,
+                std::ptr::addr_of_mut!(info).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::other(format!(
+                "GetAclInformation failed for '{}': {}",
+                path.display(),
+                io::Error::last_os_error()
+            )));
+        }
+
+        let mut inspection = GuestsAceInspection {
+            present: false,
+            inherited: false,
+            explicit: false,
+        };
+        for i in 0..info.AceCount {
+            let mut ace_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+            let ok = unsafe { GetAce(dacl, i, &mut ace_ptr) };
+            if ok == 0 || ace_ptr.is_null() {
+                return Err(io::Error::other(format!(
+                    "GetAce({i}) failed for '{}': {}",
+                    path.display(),
+                    io::Error::last_os_error()
+                )));
+            }
+            let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                continue;
+            }
+            let ace_sid = unsafe {
+                std::ptr::addr_of!((*ace_ptr.cast::<ACCESS_ALLOWED_ACE>()).SidStart) as PSID
+            };
+            if unsafe { IsWellKnownSid(ace_sid, WinBuiltinGuestsSid) } == 0 {
+                continue;
+            }
+            inspection.present = true;
+            if header.AceFlags & INHERITED_ACE != 0 {
+                inspection.inherited = true;
+            } else {
+                inspection.explicit = true;
+            }
+        }
+        Ok(inspection)
     }
 }
